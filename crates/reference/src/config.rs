@@ -34,6 +34,9 @@ host = "code.gs.epichosted.com"
 # glab logs in with OAuth, and its tokens expire after two hours. glab only renews the stored
 # token when it makes an API call, so make one first; forgelink re-runs this on a 401.
 token_cmd = "glab api user --hostname code.gs.epichosted.com >/dev/null && glab config get token --host code.gs.epichosted.com"
+# Epics come from your assigned issues, plus ones you opened in the same top-level groups.
+# List more groups here to find epics you opened elsewhere.
+# epic_groups = ["epic-hosting"]
 
 [[forge]]
 name = "github"
@@ -42,12 +45,19 @@ token_cmd = "pass show github.com/token"
 
 # Views are tabs. A layout is either a pane or a split with children.
 # `row` lays children out left to right, `column` top to bottom; `weight` is the relative size.
-# Panes: items, detail, log, forges. Leave views out entirely to get the defaults below.
+# Panes: items, detail, epics, log, forges. Leave views out entirely to get the defaults below.
 [[view]]
 name = "Work"
 layout = { split = "row", children = [
   { pane = "items", weight = 3 },
   { split = "column", weight = 2, children = [{ pane = "detail", weight = 3 }, { pane = "forges" }] },
+] }
+
+[[view]]
+name = "Epics"
+layout = { split = "row", children = [
+  { pane = "epics", weight = 2 },
+  { split = "column", weight = 3, children = [{ pane = "items" }, { pane = "detail" }] },
 ] }
 
 [[view]]
@@ -77,6 +87,9 @@ pub struct ForgeConfig {
     pub kind: String,
     pub host: Option<String>,
     pub token_cmd: String,
+    /// GitLab: groups to look for epics you opened in, beyond those your issues' epics are in.
+    #[serde(default)]
+    pub epic_groups: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,6 +157,6 @@ mod tests {
     fn example_config_parses() {
         let cfg: super::Config = toml::from_str(super::EXAMPLE).unwrap();
         assert_eq!(cfg.forges.len(), 2);
-        assert_eq!(cfg.views.len(), 2);
+        assert_eq!(cfg.views.len(), 3);
     }
 }

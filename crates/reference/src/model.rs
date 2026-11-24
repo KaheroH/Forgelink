@@ -3,7 +3,7 @@
 //! Every forge converts its own API shapes into a `WorkItem`, so nothing outside `forge/` ever
 //! sees a GitLab or GitHub type. Adding a forge means producing these, nothing more.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
@@ -192,6 +192,8 @@ pub struct WorkItem {
     pub labels: Vec<String>,
     pub updated_at: DateTime<Utc>,
     pub mr: Option<MrStatus>,
+    /// URL of the epic this item belongs to, matching `Epic::url`.
+    pub epic: Option<String>,
 }
 
 impl WorkItem {
@@ -223,6 +225,29 @@ impl WorkItem {
     }
 }
 
+/// A container of issues one level up: a GitLab epic. Kept apart from `WorkItem` because it is
+/// not something you work on directly – no tracking, no next step – but a way to see where your
+/// items fit and how far along the whole thing is.
+#[derive(Debug, Clone)]
+pub struct Epic {
+    pub forge: String,
+    /// Short reference, e.g. `epic-hosting&3024`.
+    pub reference: String,
+    pub title: String,
+    pub url: String,
+    pub author: String,
+    /// Normalised like `WorkItem::state`: `open` or `closed`.
+    pub state: String,
+    pub labels: Vec<String>,
+    pub start_date: Option<NaiveDate>,
+    pub due_date: Option<NaiveDate>,
+    pub updated_at: DateTime<Utc>,
+    /// I opened it, as opposed to only having work inside it.
+    pub authored: bool,
+    /// Child issues, closed and in total. `None` when they couldn't be fetched.
+    pub progress: Option<(usize, usize)>,
+}
+
 /// One comment on an issue or MR, as shown in the detail pane.
 #[derive(Debug, Clone)]
 pub struct Comment {
@@ -251,6 +276,9 @@ pub fn merge_duplicates(items: Vec<WorkItem>) -> Vec<WorkItem> {
                 // A TODO stub has no MR status, a list entry does: keep the richer one.
                 if existing.mr.is_none() {
                     existing.mr = item.mr;
+                }
+                if existing.epic.is_none() {
+                    existing.epic = item.epic;
                 }
                 if existing.kind == ItemKind::Other {
                     existing.kind = item.kind;
@@ -294,6 +322,7 @@ pub(crate) fn sample(url: &str) -> WorkItem {
         labels: vec![],
         updated_at: Utc::now(),
         mr: None,
+        epic: None,
     }
 }
 

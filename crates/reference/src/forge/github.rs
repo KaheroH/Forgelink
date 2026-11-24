@@ -223,6 +223,7 @@ impl GitHub {
             labels: item.labels.into_iter().map(|l| l.name).collect(),
             updated_at: item.updated_at,
             mr: is_pr.then(MrStatus::default),
+            epic: None,
         }
     }
 
@@ -341,6 +342,7 @@ impl GitHub {
             labels: vec![],
             updated_at: n.updated_at,
             mr: None,
+            epic: None,
         }
     }
 

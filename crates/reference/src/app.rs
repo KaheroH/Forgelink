@@ -13,7 +13,7 @@ use chrono::{DateTime, Local, NaiveDate, Utc};
 
 use crate::config::{Config, TimeMode};
 use crate::forge::{self, Forge, ForgeAction};
-use crate::model::{Comment, WorkItem, merge_duplicates};
+use crate::model::{Comment, Epic, WorkItem, merge_duplicates};
 use crate::next_steps::{self, NextStep};
 use crate::tracker::{DayLog, Status, Tracker};
 
@@ -28,6 +28,8 @@ pub struct ForgeState {
     pub error: Option<String>,
     pub loading: bool,
     pub fetched_at: Option<DateTime<Local>>,
+    pub epics: Vec<Epic>,
+    pub epic_error: Option<String>,
 }
 
 /// Comments as fetched for one version of an item. A newer `updated_at` on the item means
@@ -49,6 +51,8 @@ pub struct AppState {
     pub rows: Vec<Row>,
     pub selected: Option<String>,
     pub filter: String,
+    /// URL of the epic the items list is narrowed to.
+    pub epic_filter: Option<String>,
     pub tracking: Status,
     pub time_mode: TimeMode,
     pub log_date: NaiveDate,
@@ -68,6 +72,7 @@ impl AppState {
         let needle = self.filter.to_lowercase();
         self.rows
             .iter()
+            .filter(|r| self.epic_filter.is_none() || r.item.epic == self.epic_filter)
             .filter(|r| {
                 needle.is_empty()
                     || [
@@ -84,6 +89,41 @@ impl AppState {
                         .any(|l| l.to_lowercase().contains(&needle))
             })
             .collect()
+    }
+
+    /// Epics from every forge: open ones holding my open items first, then by due date.
+    pub fn epics(&self) -> Vec<&Epic> {
+        let mut epics: Vec<&Epic> = self.forges.iter().flat_map(|f| &f.epics).collect();
+        epics.sort_by_key(|e| {
+            (
+                e.state != "open",
+                self.mine_in(e) == 0,
+                e.due_date.is_none(),
+                e.due_date,
+                std::cmp::Reverse(e.updated_at),
+            )
+        });
+        epics
+    }
+
+    /// How many of my rows sit in this epic.
+    pub fn mine_in(&self, epic: &Epic) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.item.epic.as_deref() == Some(&epic.url))
+            .count()
+    }
+
+    pub fn epic_by_url(&self, url: &str) -> Option<&Epic> {
+        self.forges
+            .iter()
+            .flat_map(|f| &f.epics)
+            .find(|e| e.url == url)
+    }
+
+    pub fn set_epic_filter(&mut self, epic: Option<String>) {
+        self.epic_filter = epic;
+        self.fix_selection();
     }
 
     pub fn selected_row(&self) -> Option<&Row> {
@@ -170,6 +210,10 @@ pub enum Msg {
         forge: String,
         result: Result<Vec<WorkItem>>,
     },
+    Epics {
+        forge: String,
+        result: Result<Vec<Epic>>,
+    },
     Tracking(Result<Status>),
     Day(NaiveDate, Result<DayLog>),
     Comments {
@@ -218,11 +262,14 @@ impl App {
                     error: None,
                     loading: false,
                     fetched_at: None,
+                    epics: vec![],
+                    epic_error: None,
                 })
                 .collect(),
             rows: vec![],
             selected: None,
             filter: String::new(),
+            epic_filter: None,
             tracking: Status::default(),
             time_mode: tracker.mode(),
             log_date: Local::now().date_naive(),
@@ -264,6 +311,13 @@ impl App {
         self.state.comments.retain(|_, c| c.result.is_ok());
         for i in 0..self.forges.len() {
             self.refetch(i);
+            let forge = self.forges[i].clone();
+            self.spawn(async move {
+                Msg::Epics {
+                    forge: forge.name().to_string(),
+                    result: forge.epics().await,
+                }
+            });
         }
     }
 
@@ -401,14 +455,17 @@ impl App {
     }
 
     pub fn open_selected(&mut self) {
-        let Some(item) = self.selected_item() else {
-            return;
-        };
+        if let Some(item) = self.selected_item() {
+            self.open_url(&item.url);
+        }
+    }
+
+    pub fn open_url(&mut self, url: &str) {
         let mut parts = self.open_cmd.split_whitespace();
         let Some(program) = parts.next() else { return };
         let spawned = std::process::Command::new(program)
             .args(parts)
-            .arg(&item.url)
+            .arg(url)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -458,6 +515,18 @@ impl App {
                 }
                 self.state.rebuild_rows();
             }
+            Msg::Epics { forge, result } => {
+                let Some(fs) = self.state.forges.iter_mut().find(|f| f.name == forge) else {
+                    return;
+                };
+                match result {
+                    Ok(epics) => {
+                        fs.epics = epics;
+                        fs.epic_error = None;
+                    }
+                    Err(e) => fs.epic_error = Some(format!("{e:#}")),
+                }
+            }
             Msg::Tracking(Ok(status)) => self.state.tracking = status,
             Msg::Tracking(Err(e)) => self.state.notify(format!("tracking: {e:#}"), true),
             Msg::Day(date, result) if date == self.state.log_date => {
@@ -471,7 +540,9 @@ impl App {
             } => {
                 self.comments_pending.remove(&key);
                 let result = result.map_err(|e| format!("{e:#}"));
-                self.state.comments.insert(key, Comments { updated_at, result });
+                self.state
+                    .comments
+                    .insert(key, Comments { updated_at, result });
             }
             Msg::Done { result, refetch } => {
                 match result {

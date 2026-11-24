@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use futures::{StreamExt, stream};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -18,10 +18,12 @@ use crate::model::*;
 
 pub struct GitLab {
     name: String,
+    web: String,
     api: String,
     http: reqwest::Client,
     token: TokenSource,
     me: OnceCell<User>,
+    epic_groups: Vec<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -47,6 +49,39 @@ struct Issue {
     updated_at: DateTime<Utc>,
     author: User,
     references: References,
+    /// Premium only; absent or null otherwise.
+    #[serde(default)]
+    epic: Option<EpicLink>,
+}
+
+#[derive(Deserialize)]
+struct EpicLink {
+    iid: u64,
+    group_id: u64,
+    /// Relative, unlike every other URL in the API: `/groups/g/-/epics/3`.
+    url: String,
+}
+
+/// Named so it doesn't clash with `model::Epic`, which is what it becomes.
+#[derive(Deserialize)]
+struct GroupEpic {
+    iid: u64,
+    group_id: u64,
+    title: String,
+    web_url: String,
+    state: String,
+    #[serde(default)]
+    labels: Vec<String>,
+    author: User,
+    start_date: Option<NaiveDate>,
+    due_date: Option<NaiveDate>,
+    updated_at: DateTime<Utc>,
+    references: References,
+}
+
+#[derive(Deserialize)]
+struct ChildIssue {
+    state: String,
 }
 
 #[derive(Deserialize)]
@@ -125,10 +160,12 @@ impl GitLab {
         let host = cfg.host.as_deref().unwrap_or("gitlab.com");
         Ok(GitLab {
             name: cfg.name.clone(),
+            web: base_url(host),
             api: format!("{}/api/v4", base_url(host)),
             http: client()?,
             token: TokenSource::new(&cfg.token_cmd),
             me: OnceCell::new(),
+            epic_groups: cfg.epic_groups.clone(),
         })
     }
 
@@ -164,6 +201,15 @@ impl GitLab {
         self.me.get_or_try_init(|| self.get("/user")).await
     }
 
+    /// Make an epic link match `Epic::url`, which is absolute.
+    fn absolute(&self, url: &str) -> String {
+        if url.starts_with('/') {
+            format!("{}{url}", self.web)
+        } else {
+            url.to_string()
+        }
+    }
+
     fn issue_item(&self, issue: Issue, role: Option<Role>) -> WorkItem {
         let (project, reference) = split_reference(&issue.references.full);
         WorkItem {
@@ -184,6 +230,7 @@ impl GitLab {
             labels: issue.labels,
             updated_at: issue.updated_at,
             mr: None,
+            epic: issue.epic.map(|e| self.absolute(&e.url)),
         }
     }
 
@@ -226,6 +273,8 @@ impl GitLab {
             labels: mr.labels,
             updated_at: mr.updated_at,
             mr: Some(status),
+            // The MR API doesn't say; an MR's epic is its issue's, which we don't follow.
+            epic: None,
         }
     }
 
@@ -293,7 +342,19 @@ impl GitLab {
             labels: vec![],
             updated_at: todo.updated_at,
             mr: None,
+            epic: t["epic"]["url"].as_str().map(|u| self.absolute(u)),
         }
+    }
+
+    /// Closed and total child issues. Only the first 100 count, which is plenty for an epic
+    /// anyone can still reason about.
+    async fn progress(&self, group: u64, iid: u64) -> Option<(usize, usize)> {
+        let children: Vec<ChildIssue> = self
+            .get(format!("/groups/{group}/epics/{iid}/issues?per_page=100"))
+            .await
+            .ok()?;
+        let closed = children.iter().filter(|c| c.state == "closed").count();
+        Some((closed, children.len()))
     }
 
     async fn post(&self, path: &str, method: reqwest::Method, body: Option<Value>) -> Result<()> {
@@ -424,6 +485,77 @@ impl Forge for GitLab {
             _ => bail!("{} is not a merge request", item.reference),
         }
         Ok(format!("{} {}", action.verb(), item.reference))
+    }
+
+    async fn epics(&self) -> Result<Vec<Epic>> {
+        let me = self.me().await?.clone();
+        let issues: Vec<Issue> = self
+            .get("/issues?scope=assigned_to_me&state=opened&per_page=100")
+            .await?;
+        let mut links: Vec<(u64, u64)> = issues
+            .iter()
+            .filter_map(|i| i.epic.as_ref().map(|e| (e.group_id, e.iid)))
+            .collect();
+        links.sort_unstable();
+        links.dedup();
+        // One that can't be read (moved, or in a group I lost access to) shouldn't hide the rest.
+        let fetched: Vec<Result<GroupEpic>> = stream::iter(links)
+            .map(|(group, iid)| self.get(format!("/groups/{group}/epics/{iid}")))
+            .buffered(8)
+            .collect()
+            .await;
+        let mut epics: Vec<GroupEpic> = fetched.into_iter().filter_map(Result::ok).collect();
+
+        // REST has no instance-wide epic search, so look for ones I opened in the top-level
+        // groups my work already lives in, plus any the config names. Subgroups are included.
+        let mut groups: Vec<String> = epics
+            .iter()
+            .filter_map(|e| e.references.full.split(['/', '&']).next())
+            .map(str::to_string)
+            .chain(self.epic_groups.iter().cloned())
+            .collect();
+        groups.sort_unstable();
+        groups.dedup();
+        for group in groups {
+            let authored: Vec<GroupEpic> = self
+                .get(format!(
+                    "/groups/{}/epics?author_id={}&state=opened&per_page=100",
+                    urlencoding::encode(&group),
+                    me.id
+                ))
+                .await
+                .with_context(|| format!("epics in {group}"))?;
+            epics.extend(authored);
+        }
+        let mut seen = std::collections::HashSet::new();
+        epics.retain(|e| seen.insert(e.web_url.clone()));
+
+        // Owned ids rather than `&GroupEpic`: borrowing into these futures trips the
+        // higher-ranked lifetime check on the `Send` future `async_trait` builds.
+        let ids: Vec<(u64, u64)> = epics.iter().map(|e| (e.group_id, e.iid)).collect();
+        let progress: Vec<_> = stream::iter(ids)
+            .map(|(group, iid)| self.progress(group, iid))
+            .buffered(8)
+            .collect()
+            .await;
+        Ok(epics
+            .into_iter()
+            .zip(progress)
+            .map(|(e, progress)| Epic {
+                forge: self.name.clone(),
+                reference: e.references.full,
+                title: e.title,
+                url: e.web_url,
+                authored: e.author.username == me.username,
+                author: e.author.username,
+                state: normalise_state(&e.state),
+                labels: e.labels,
+                start_date: e.start_date,
+                due_date: e.due_date,
+                updated_at: e.updated_at,
+                progress,
+            })
+            .collect())
     }
 
     async fn comments(&self, item: &WorkItem) -> Result<Vec<Comment>> {

@@ -116,6 +116,13 @@ impl Pane for Detail {
         if !item.labels.is_empty() {
             lines.push(field("labels", item.labels.join(", ")));
         }
+        if let Some(url) = &item.epic {
+            let epic = match state.epic_by_url(url) {
+                Some(e) => format!("{} {}", e.reference, e.title),
+                None => url.clone(),
+            };
+            lines.push(field("epic", epic));
+        }
         if let Some(todo) = &item.todo {
             lines.push(field(
                 "todo",

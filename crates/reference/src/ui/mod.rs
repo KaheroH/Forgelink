@@ -49,6 +49,7 @@ pub enum Command {
     Annotate,
     Note(String),
     Open,
+    OpenUrl(String),
     Comment,
     Approve,
     Unapprove,
@@ -56,6 +57,9 @@ pub enum Command {
     ClearTodo,
     Perform(ForgeAction),
     Filter,
+    /// Narrow the items list to one epic, or stop narrowing.
+    FilterEpic(Option<String>),
+    ClearFilters,
     Help,
     ShiftDay(i64),
     FocusNext,
@@ -111,7 +115,9 @@ const KEYS: &[(&str, &str)] = &[
     ("A / U", "approve / unapprove MR"),
     ("M", "merge MR"),
     ("d", "mark TODO done"),
-    ("/", "filter items (Esc clears)"),
+    ("/", "filter items"),
+    ("Esc", "clear the filter and epic narrowing"),
+    ("Enter", "epics: narrow items to the epic"),
     ("r", "refresh everything"),
     ("h/l t", "log: previous/next day, today"),
     ("^w v / ^w s", "split pane side by side / stacked"),
@@ -143,6 +149,17 @@ pub fn default_views() -> Vec<ViewSpec> {
         ViewSpec {
             name: "Work".into(),
             layout: row(vec![pane("items", 3), pane("detail", 2)]),
+        },
+        ViewSpec {
+            name: "Epics".into(),
+            layout: row(vec![
+                pane("epics", 2),
+                LayoutSpec::Split {
+                    split: SplitDir::Column,
+                    weight: 3,
+                    children: vec![pane("items", 1), pane("detail", 1)],
+                },
+            ]),
         },
         ViewSpec {
             name: "Log".into(),
@@ -322,6 +339,7 @@ impl Ui {
             Command::Annotate => app.state.notify("Nothing selected", true),
             Command::Note(text) => app.annotate(text),
             Command::Open => app.open_selected(),
+            Command::OpenUrl(url) => app.open_url(&url),
             Command::Comment => {
                 let Some(row) = app.state.selected_row() else {
                     return Ok(());
@@ -342,6 +360,11 @@ impl Ui {
                     purpose: InputPurpose::Filter,
                     buffer: app.state.filter.clone(),
                 })
+            }
+            Command::FilterEpic(epic) => app.state.set_epic_filter(epic),
+            Command::ClearFilters => {
+                app.state.set_filter(String::new());
+                app.state.set_epic_filter(None);
             }
             Command::Help => self.modal = Some(Modal::Help),
             Command::ShiftDay(days) => app.shift_day(days),
@@ -585,6 +608,7 @@ fn global_key(key: KeyEvent) -> Option<Command> {
         KeyCode::Char('M') => Command::Merge,
         KeyCode::Char('d') => Command::ClearTodo,
         KeyCode::Char('/') => Command::Filter,
+        KeyCode::Esc => Command::ClearFilters,
         KeyCode::Char('?') => Command::Help,
         KeyCode::Tab => Command::FocusNext,
         KeyCode::BackTab => Command::FocusPrev,

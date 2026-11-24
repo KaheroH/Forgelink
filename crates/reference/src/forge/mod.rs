@@ -17,7 +17,7 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 
 use crate::config::ForgeConfig;
-use crate::model::{Comment, WorkItem};
+use crate::model::{Comment, Epic, WorkItem};
 
 #[derive(Debug, Clone)]
 pub enum ForgeAction {
@@ -53,6 +53,13 @@ pub trait Forge: Send + Sync {
 
     /// Perform a write action and return a short message for the status bar.
     async fn perform(&self, item: &WorkItem, action: &ForgeAction) -> Result<String>;
+
+    /// Epics my work belongs to or that I opened. Fetched alongside `fetch` but reported
+    /// separately, so a forge without epics (or without the licence for them) only loses this.
+    /// Optional, like `comments`.
+    async fn epics(&self) -> Result<Vec<Epic>> {
+        Ok(vec![])
+    }
 
     /// The most recent human comments on an item, oldest first. Fetched on demand when the item
     /// is selected, because doing it for every item on each refresh would be one request per row.

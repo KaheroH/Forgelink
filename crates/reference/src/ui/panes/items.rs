@@ -19,10 +19,18 @@ pub struct Items {
 impl Pane for Items {
     fn title(&self, state: &AppState) -> String {
         let shown = state.visible().len();
-        match state.filter.as_str() {
-            "" => format!("Items ({shown})"),
+        let mut title = match state.filter.as_str() {
+            "" if state.epic_filter.is_none() => format!("Items ({shown})"),
+            "" => format!("Items ({shown}/{})", state.rows.len()),
             f => format!("Items ({shown}/{}) /{f}", state.rows.len()),
+        };
+        if let Some(url) = &state.epic_filter {
+            let epic = state
+                .epic_by_url(url)
+                .map_or(url.as_str(), |e| &e.reference);
+            title.push_str(&format!(" in {epic}"));
         }
+        title
     }
 
     fn render(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {

@@ -4,6 +4,7 @@
 //! up in the Ctrl-w pickers and can be named in `[[view]]` layouts.
 
 mod detail;
+mod epics;
 mod forges;
 mod items;
 mod log;
@@ -46,6 +47,11 @@ pub const REGISTRY: &[PaneKind] = &[
         name: "detail",
         about: "Status and next steps for the selected item",
         make: || Box::new(detail::Detail::default()),
+    },
+    PaneKind {
+        name: "epics",
+        about: "Epics your work is in or you opened, with progress",
+        make: || Box::new(epics::Epics::default()),
     },
     PaneKind {
         name: "log",
