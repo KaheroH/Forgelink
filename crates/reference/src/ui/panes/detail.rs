@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
 };
 
-use super::{Pane, hm, scroll_key};
+use super::{Pane, ago, hm, scroll_key};
 use crate::app::AppState;
 use crate::model::{Comment, MergeState, PipelineState, Role};
 use crate::ui::{Command, theme};
@@ -25,18 +25,6 @@ fn field<'a>(name: &'a str, value: impl Into<Span<'a>>) -> Line<'a> {
         Span::styled(format!("{name:<10}"), theme::DIM),
         value.into(),
     ])
-}
-
-/// `just now`, then `5h ago` up to two days, `3d ago` after that.
-fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
-    let hours = (chrono::Utc::now() - at).num_hours();
-    if hours < 1 {
-        "just now".into()
-    } else if hours < 48 {
-        format!("{hours}h ago")
-    } else {
-        format!("{}d ago", hours / 24)
-    }
 }
 
 /// Lines of a comment body worth showing: blank lines go, long comments are cut short.
@@ -112,6 +100,12 @@ impl Pane for Detail {
                 })
                 .collect();
             lines.push(field("you are", roles.join(", ")));
+        }
+        if let Some(p) = &row.priority {
+            lines.push(field("priority", p.label.clone()));
+        }
+        if let Some(due) = item.due_date {
+            lines.push(field("due", due.format("%a %d %b %Y").to_string()));
         }
         if !item.labels.is_empty() {
             lines.push(field("labels", item.labels.join(", ")));

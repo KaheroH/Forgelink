@@ -15,11 +15,13 @@ use crate::config::{Config, TimeMode};
 use crate::forge::{self, Forge, ForgeAction};
 use crate::model::{Comment, Epic, WorkItem, merge_duplicates};
 use crate::next_steps::{self, NextStep};
+use crate::sort::{self, EpicRow, EpicSort, ItemSort, Priority, PriorityMap, Sort};
 use crate::tracker::{DayLog, Status, Tracker};
 
 pub struct Row {
     pub item: WorkItem,
     pub steps: Vec<NextStep>,
+    pub priority: Option<Priority>,
 }
 
 pub struct ForgeState {
@@ -53,6 +55,13 @@ pub struct AppState {
     pub filter: String,
     /// URL of the epic the items list is narrowed to.
     pub epic_filter: Option<String>,
+    /// Shared rather than per pane, because the selection moves through rows in display order.
+    pub items_sort: Sort<ItemSort>,
+    /// Where epics panes start; each keeps its own sort after that.
+    pub epics_sort: Sort<EpicSort>,
+    /// Where table panes start; each keeps its own after that.
+    pub headers: bool,
+    pub priorities: PriorityMap,
     pub tracking: Status,
     pub time_mode: TimeMode,
     pub log_date: NaiveDate,
@@ -91,19 +100,26 @@ impl AppState {
             .collect()
     }
 
-    /// Epics from every forge: open ones holding my open items first, then by due date.
-    pub fn epics(&self) -> Vec<&Epic> {
-        let mut epics: Vec<&Epic> = self.forges.iter().flat_map(|f| &f.epics).collect();
-        epics.sort_by_key(|e| {
-            (
-                e.state != "open",
-                self.mine_in(e) == 0,
-                e.due_date.is_none(),
-                e.due_date,
-                std::cmp::Reverse(e.updated_at),
-            )
-        });
+    /// Epics from every forge, in `sort` order.
+    pub fn epics(&self, sort: Sort<EpicSort>) -> Vec<EpicRow<'_>> {
+        let mut epics: Vec<EpicRow> = self
+            .forges
+            .iter()
+            .flat_map(|f| &f.epics)
+            .map(|epic| EpicRow {
+                epic,
+                yours: self.mine_in(epic),
+                priority: self.priorities.of(&epic.labels),
+            })
+            .collect();
+        epics.sort_by(|a, b| sort::compare_epics(a, b, sort));
         epics
+    }
+
+    pub fn set_items_sort(&mut self, sort: Sort<ItemSort>) {
+        self.items_sort = sort;
+        self.rows
+            .sort_by(|a, b| sort::compare_rows(a, b, self.items_sort));
     }
 
     /// How many of my rows sit in this epic.
@@ -183,14 +199,11 @@ impl AppState {
             .into_iter()
             .map(|item| Row {
                 steps: next_steps::suggest(&item),
+                priority: self.priorities.of(&item.labels),
                 item,
             })
             .collect();
-        rows.sort_by(|a, b| {
-            next_steps::urgency(&b.steps)
-                .cmp(&next_steps::urgency(&a.steps))
-                .then(b.item.updated_at.cmp(&a.item.updated_at))
-        });
+        rows.sort_by(|a, b| sort::compare_rows(a, b, self.items_sort));
         self.rows = rows;
         self.fix_selection();
     }
@@ -270,6 +283,10 @@ impl App {
             selected: None,
             filter: String::new(),
             epic_filter: None,
+            items_sort: Sort::new(cfg.ui.sort.items),
+            epics_sort: Sort::new(cfg.ui.sort.epics),
+            headers: cfg.ui.headers,
+            priorities: cfg.priority.clone(),
             tracking: Status::default(),
             time_mode: tracker.mode(),
             log_date: Local::now().date_naive(),

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::sort::{EpicSort, ItemSort, PriorityMap};
 use crate::ui::layout::LayoutSpec;
 
 pub const EXAMPLE: &str = r#"# forgelink configuration
@@ -23,6 +24,22 @@ tag = "forgelink"
 #   "hook"   – `task start` only; the hook starts Timewarrior
 #   "direct" – `task start` and `timew start` separately
 time = "auto"
+
+[ui]
+# Column headers on table panes (items, epics). H toggles them per pane.
+headers = true
+# Starting sort. < and > cycle through the keys, I reverses the current one.
+#   items: priority, urgency, due, updated, project
+#   epics: yours, priority, due, progress, updated
+sort = { items = "urgency", epics = "yours" }
+
+# How labels map to priority, for sorting by it: higher ranks first, case is ignored, and an
+# item with several takes the highest. Replaces the defaults below when given.
+[priority]
+"Priority::Critical" = 4
+"Priority::High" = 3
+"Priority::Medium" = 2
+"Priority::Low" = 1
 
 # One block per forge. `kind` picks the implementation (gitlab, github). `host` is a hostname
 # or a full base URL; GitHub defaults to github.com.
@@ -74,6 +91,10 @@ pub struct Config {
     pub open_cmd: String,
     #[serde(default)]
     pub taskwarrior: TaskConfig,
+    #[serde(default)]
+    pub ui: UiConfig,
+    #[serde(default)]
+    pub priority: PriorityMap,
     #[serde(default, rename = "forge")]
     pub forges: Vec<ForgeConfig>,
     #[serde(default, rename = "view")]
@@ -108,6 +129,55 @@ impl Default for TaskConfig {
             time: TimeMode::default(),
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiConfig {
+    /// Whether table panes start with column headers; `H` flips it per pane.
+    #[serde(default = "yes")]
+    pub headers: bool,
+    #[serde(default)]
+    pub sort: SortDefaults,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        UiConfig {
+            headers: true,
+            sort: SortDefaults::default(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SortDefaults {
+    #[serde(default = "default_items_sort")]
+    pub items: ItemSort,
+    #[serde(default = "default_epics_sort")]
+    pub epics: EpicSort,
+}
+
+impl Default for SortDefaults {
+    fn default() -> Self {
+        SortDefaults {
+            items: default_items_sort(),
+            epics: default_epics_sort(),
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_items_sort() -> ItemSort {
+    ItemSort::Urgency
+}
+
+fn default_epics_sort() -> EpicSort {
+    EpicSort::Yours
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]

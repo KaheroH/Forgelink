@@ -33,6 +33,7 @@ use ratatui::{
 use crate::app::{App, AppState};
 use crate::config::ViewSpec;
 use crate::forge::ForgeAction;
+use crate::sort::{ItemSort, Sort};
 use layout::{LayoutSpec, SplitDir};
 use panes::{REGISTRY, hm};
 use view::View;
@@ -44,6 +45,7 @@ pub enum Command {
     Redraw,
     Refresh,
     Select(isize),
+    SortItems(Sort<ItemSort>),
     ToggleTracking,
     StopTracking,
     Annotate,
@@ -115,6 +117,9 @@ const KEYS: &[(&str, &str)] = &[
     ("A / U", "approve / unapprove MR"),
     ("M", "merge MR"),
     ("d", "mark TODO done"),
+    ("< / >", "tables: sort by the previous / next key"),
+    ("I", "tables: invert the sort"),
+    ("H", "tables: show or hide column headers"),
     ("/", "filter items"),
     ("Esc", "clear the filter and epic narrowing"),
     ("Enter", "epics: narrow items to the epic"),
@@ -328,6 +333,7 @@ impl Ui {
                 app.load_day();
             }
             Command::Select(delta) => app.state.move_selection(delta),
+            Command::SortItems(sort) => app.state.set_items_sort(sort),
             Command::ToggleTracking => app.toggle_tracking(),
             Command::StopTracking => app.stop_tracking(),
             Command::Annotate if app.state.selected_row().is_some() => {

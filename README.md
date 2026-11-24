@@ -79,6 +79,12 @@ With the `on-modify.timewarrior` hook installed (it is, in `~/.task/hooks`), `ta
 
 Annotations (`a`) go on the task and, if it is the item being tracked, on the running interval too. The Log view combines both for any day: intervals, totals per item and the notes written that day.
 
+## Priority and sorting
+
+Items and epics sort by one key at a time, and the remaining keys break ties: sorting by priority still puts the most urgent of two High items first. Items sort by priority, urgency, due, updated or project. Epics sort by yours, priority, due, progress or updated. The items sort is shared by every items pane, because the selection follows display order. Each epics pane keeps its own.
+
+Priority comes from labels, through the `[priority]` table in the config. Without one, `Priority::Critical/High/Medium/Low` rank 4 to 1, and anything else counts as unprioritised. Unprioritised items sort last in either direction.
+
 ## Keys
 
 `?` in the app lists them all. The ones worth knowing up front:
@@ -88,6 +94,9 @@ s        start/stop tracking the selected item     a     note what you did
 o Enter  open in browser                           c     comment in $EDITOR
 A / M    approve / merge (asks first)              d     mark TODO done
 /        filter                                    r     refresh
+< / >    sort by previous / next key               I     invert the sort
+H        show/hide column headers                  Esc   clear filter and epic
+Enter    (epics) narrow items to the epic
 1-9      switch view                               Tab   next pane
 ^w v     split side by side                        ^w s  split stacked
 ^w c     close pane                                ^w n  new view

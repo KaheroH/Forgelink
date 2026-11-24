@@ -20,7 +20,7 @@ Why bother? Because the bottom two layers are where the interesting logic lives,
 ## Reading order
 
 1. `model.rs` – `WorkItem` is the one shape every forge produces. Note that `RemoteId` keeps forge-specific ids opaque: GitLab puts a numeric project id there, GitHub puts `owner/repo`, and only the forge that wrote it ever reads it back.
-2. `next_steps.rs` – a single `suggest(&WorkItem) -> Vec<NextStep>`. This is the most personal file in the app, so change the rules to match how you actually work.
+2. `next_steps.rs` and `sort.rs` – `next_steps.rs` is a single `suggest(&WorkItem) -> Vec<NextStep>`. This is the most personal file in the app, so change the rules to match how you actually work. `sort.rs` is its sibling: a primary key plus a tie-breaking chain over the rest, and the label → priority mapping.
 3. `forge/mod.rs`, then `gitlab.rs` – the `Forge` trait and one implementation. `github.rs` is the same idea against a different API, and comparing the two shows what the trait is abstracting.
 4. `tracker/` – shelling out to `task` and `timew`. Both have stable JSON exports, which beats parsing their reports.
 5. `app.rs` – state, and the `Msg` channel background jobs report on.

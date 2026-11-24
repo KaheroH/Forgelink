@@ -9,10 +9,18 @@ mod forges;
 mod items;
 mod log;
 
-use ratatui::{Frame, crossterm::event::KeyEvent, layout::Rect};
+use ratatui::{
+    Frame,
+    crossterm::event::{KeyCode, KeyEvent},
+    layout::Rect,
+    style::Modifier,
+    text::Span,
+    widgets::{Cell, Row},
+};
 
-use super::Command;
+use super::{Command, theme};
 use crate::app::AppState;
+use crate::sort::{Sort, SortKey};
 
 pub trait Pane {
     fn title(&self, state: &AppState) -> String;
@@ -73,6 +81,65 @@ pub fn create(name: &str) -> Option<Box<dyn Pane>> {
 pub fn hm(d: chrono::Duration) -> String {
     let m = d.num_minutes().max(0);
     format!("{}:{:02}", m / 60, m % 60)
+}
+
+/// `just now`, then `5h ago` up to two days, `3d ago` after that.
+pub fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
+    let hours = (chrono::Utc::now() - at).num_hours();
+    if hours < 1 {
+        "just now".into()
+    } else if hours < 48 {
+        format!("{hours}h ago")
+    } else {
+        format!("{}d ago", hours / 24)
+    }
+}
+
+/// Keys every table pane shares, htop-style.
+enum TableKey {
+    ToggleHeaders,
+    /// `<` / `>`: previous / next sort key.
+    Cycle(isize),
+    /// `I`: invert the current one.
+    Flip,
+}
+
+fn table_key(key: KeyEvent) -> Option<TableKey> {
+    Some(match key.code {
+        KeyCode::Char('H') => TableKey::ToggleHeaders,
+        KeyCode::Char('<') => TableKey::Cycle(-1),
+        KeyCode::Char('>') => TableKey::Cycle(1),
+        KeyCode::Char('I') => TableKey::Flip,
+        _ => return None,
+    })
+}
+
+impl TableKey {
+    /// The sort this key leads to, or `None` for the headers toggle.
+    fn apply<K: SortKey>(&self, sort: Sort<K>) -> Option<Sort<K>> {
+        match self {
+            TableKey::ToggleHeaders => None,
+            TableKey::Cycle(d) => Some(sort.cycled(*d)),
+            TableKey::Flip => Some(sort.flipped()),
+        }
+    }
+}
+
+const TABLE_HINTS: [(&str, &str); 2] = [("< >", "sort"), ("I/H", "invert/headers")];
+
+/// A header row, with the arrow on the column the sort is keyed on. Columns pass the sort key
+/// they show, if any.
+fn header<K: SortKey>(columns: &[(&'static str, Option<K>)], sort: Sort<K>) -> Row<'static> {
+    let style = theme::DIM.add_modifier(Modifier::BOLD);
+    Row::new(columns.iter().map(|(name, key)| {
+        let text = match key {
+            Some(k) if *k == sort.key => {
+                format!("{name} {}", if sort.reversed { "▲" } else { "▼" })
+            }
+            _ => name.to_string(),
+        };
+        Cell::from(Span::styled(text, style))
+    }))
 }
 
 /// Shared scrolling for text panes: j/k, PageUp/PageDown, g.

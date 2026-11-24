@@ -12,6 +12,7 @@ mod config;
 mod forge;
 mod model;
 mod next_steps;
+mod sort;
 mod tracker;
 mod ui;
 

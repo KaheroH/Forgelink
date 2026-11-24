@@ -52,6 +52,7 @@ struct Issue {
     /// Premium only; absent or null otherwise.
     #[serde(default)]
     epic: Option<EpicLink>,
+    due_date: Option<NaiveDate>,
 }
 
 #[derive(Deserialize)]
@@ -231,6 +232,7 @@ impl GitLab {
             updated_at: issue.updated_at,
             mr: None,
             epic: issue.epic.map(|e| self.absolute(&e.url)),
+            due_date: issue.due_date,
         }
     }
 
@@ -275,6 +277,7 @@ impl GitLab {
             mr: Some(status),
             // The MR API doesn't say; an MR's epic is its issue's, which we don't follow.
             epic: None,
+            due_date: None,
         }
     }
 
@@ -343,6 +346,7 @@ impl GitLab {
             updated_at: todo.updated_at,
             mr: None,
             epic: t["epic"]["url"].as_str().map(|u| self.absolute(u)),
+            due_date: t["due_date"].as_str().and_then(|d| d.parse().ok()),
         }
     }
 

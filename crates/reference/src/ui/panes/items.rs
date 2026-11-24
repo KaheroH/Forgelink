@@ -7,13 +7,16 @@ use ratatui::{
     widgets::{Cell, Row as TableRow, Table, TableState},
 };
 
-use super::Pane;
+use super::{Pane, TABLE_HINTS, ago, header, table_key};
 use crate::app::AppState;
+use crate::sort::ItemSort;
 use crate::ui::{Command, theme};
 
 #[derive(Default)]
 pub struct Items {
     table: TableState,
+    /// `None` until toggled, meaning "whatever the config says".
+    headers: Option<bool>,
 }
 
 impl Pane for Items {
@@ -30,6 +33,7 @@ impl Pane for Items {
                 .map_or(url.as_str(), |e| &e.reference);
             title.push_str(&format!(" in {epic}"));
         }
+        title.push_str(&format!(" · {}", state.items_sort.describe()));
         title
     }
 
@@ -45,12 +49,44 @@ impl Pane for Items {
             return;
         }
 
+        // Optional columns show up when something in them is worth seeing, or when they are
+        // what the list is sorted by.
+        let sort = state.items_sort;
+        let show_priority =
+            sort.key == ItemSort::Priority || visible.iter().any(|r| r.priority.is_some());
+        let show_due =
+            sort.key == ItemSort::Due || visible.iter().any(|r| r.item.due_date.is_some());
+        let show_updated = sort.key == ItemSort::Updated;
+
         let ref_width = visible
             .iter()
             .map(|r| r.item.reference.chars().count())
             .max()
             .unwrap_or(8)
             .min(24) as u16;
+        let mut columns = vec![("", None), ("", None), ("ref", Some(ItemSort::Project))];
+        let mut widths = vec![
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Length(ref_width),
+        ];
+        columns.push(("title", None));
+        widths.push(Constraint::Fill(3));
+        if show_priority {
+            columns.push(("prio", Some(ItemSort::Priority)));
+            widths.push(Constraint::Length(8));
+        }
+        if show_due {
+            columns.push(("due", Some(ItemSort::Due)));
+            widths.push(Constraint::Length(9));
+        }
+        if show_updated {
+            columns.push(("updated", Some(ItemSort::Updated)));
+            widths.push(Constraint::Length(9));
+        }
+        columns.push(("next step", Some(ItemSort::Urgency)));
+        widths.push(Constraint::Fill(2));
+
         let rows = visible.iter().map(|row| {
             let item = &row.item;
             let next = &row.steps[0];
@@ -61,16 +97,34 @@ impl Pane for Items {
             } else {
                 Span::raw(" ")
             };
-            TableRow::new(vec![
+            let mut cells = vec![
                 Cell::from(marker),
                 Cell::from(Span::styled(item.kind.badge(), theme::kind(item.kind))),
                 Cell::from(Span::styled(item.reference.clone(), theme::DIM)),
                 Cell::from(item.title.clone()),
-                Cell::from(Span::styled(
-                    next.label.clone(),
-                    theme::urgency(next.urgency),
-                )),
-            ])
+            ];
+            if show_priority {
+                let p = row.priority.as_ref();
+                cells.push(Cell::from(Span::styled(
+                    p.map_or(String::new(), |p| p.label.clone()),
+                    p.map_or(theme::DIM, |p| theme::priority(p.rank)),
+                )));
+            }
+            if show_due {
+                cells.push(Cell::from(Span::styled(
+                    item.due_date
+                        .map_or(String::new(), |d| d.format("%d %b %y").to_string()),
+                    item.due_date.map_or(theme::DIM, theme::due),
+                )));
+            }
+            if show_updated {
+                cells.push(Cell::from(Span::styled(ago(item.updated_at), theme::DIM)));
+            }
+            cells.push(Cell::from(Span::styled(
+                next.label.clone(),
+                theme::urgency(next.urgency),
+            )));
+            TableRow::new(cells)
         });
 
         let selected = state
@@ -79,21 +133,24 @@ impl Pane for Items {
             .and_then(|k| visible.iter().position(|r| r.item.key() == k));
         self.table.select(selected);
 
-        let table = Table::new(
-            rows,
-            [
-                Constraint::Length(1),
-                Constraint::Length(3),
-                Constraint::Length(ref_width),
-                Constraint::Fill(3),
-                Constraint::Fill(2),
-            ],
-        )
-        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+        let mut table = Table::new(rows, widths)
+            .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+        if self.headers.unwrap_or(state.headers) {
+            table = table.header(header(&columns, sort));
+        }
         frame.render_stateful_widget(table, area, &mut self.table);
     }
 
-    fn handle_key(&mut self, key: KeyEvent, _state: &AppState) -> Option<Command> {
+    fn handle_key(&mut self, key: KeyEvent, state: &AppState) -> Option<Command> {
+        if let Some(k) = table_key(key) {
+            return Some(match k.apply(state.items_sort) {
+                Some(sort) => Command::SortItems(sort),
+                None => {
+                    self.headers = Some(!self.headers.unwrap_or(state.headers));
+                    Command::Redraw
+                }
+            });
+        }
         Some(Command::Select(match key.code {
             KeyCode::Char('j') | KeyCode::Down => 1,
             KeyCode::Char('k') | KeyCode::Up => -1,
@@ -112,6 +169,8 @@ impl Pane for Items {
             ("o", "open"),
             ("c", "comment"),
             ("d", "clear todo"),
+            TABLE_HINTS[0],
+            TABLE_HINTS[1],
         ]
     }
 }

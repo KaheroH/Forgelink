@@ -194,6 +194,7 @@ pub struct WorkItem {
     pub mr: Option<MrStatus>,
     /// URL of the epic this item belongs to, matching `Epic::url`.
     pub epic: Option<String>,
+    pub due_date: Option<NaiveDate>,
 }
 
 impl WorkItem {
@@ -280,6 +281,9 @@ pub fn merge_duplicates(items: Vec<WorkItem>) -> Vec<WorkItem> {
                 if existing.epic.is_none() {
                     existing.epic = item.epic;
                 }
+                if existing.due_date.is_none() {
+                    existing.due_date = item.due_date;
+                }
                 if existing.kind == ItemKind::Other {
                     existing.kind = item.kind;
                 }
@@ -323,6 +327,7 @@ pub(crate) fn sample(url: &str) -> WorkItem {
         updated_at: Utc::now(),
         mr: None,
         epic: None,
+        due_date: None,
     }
 }
 
