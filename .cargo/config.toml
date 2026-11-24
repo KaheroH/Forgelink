@@ -1,0 +1,5 @@
+# `cargo ref …` runs the reference app, `cargo mine …` runs yours.
+[alias]
+ref = "run --quiet -p forgelink-reference --"
+mine = "run --quiet -p mine --"
+life = "run --quiet -p life --"

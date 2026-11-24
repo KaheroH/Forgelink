@@ -27,6 +27,14 @@
           libgit2
           libssh2
           zlib
+          wayland
+          libxkbcommon
+          libGL
+          vulkan-loader
+          libX11
+          libXcursor
+          libXi
+          libXrandr
         ];
 
         nativeBuildInputs = with pkgs; [
@@ -45,6 +53,7 @@
           OPENSSL_INCLUDE_DIR = "${pkgs.openssl.dev}/include";
           LIBGIT2_SYS_USE_PKG_CONFIG = "1";
           LIBSSH2_SYS_USE_PKG_CONFIG = "1";
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath buildInputs;
 
           shellHook = ''
             echo "Forgelink development shell"
@@ -54,30 +63,53 @@
           '';
         };
 
-        packages.default = pkgs.rustPlatform.buildRustPackage {
-          pname = "forgelink";
-          version = "0.1.0";
-          src = ./.;
+        # One package per workspace crate. `packages.default` is the app you actually use –
+        # point it at `mine` once yours is ready, and `nix run`/home-manager follow along.
+        packages =
+          let
+            mkCrate = { crate, bin, description }: pkgs.rustPlatform.buildRustPackage {
+              pname = bin;
+              version = "0.1.0";
+              src = ./.;
+              cargoLock.lockFile = ./Cargo.lock;
+              cargoBuildFlags = [ "-p" crate ];
+              cargoTestFlags = [ "-p" crate ];
 
-          cargoLock = {
-            lockFile = ./Cargo.lock;
+              inherit buildInputs nativeBuildInputs;
+
+              OPENSSL_DIR = "${pkgs.openssl.dev}";
+              OPENSSL_LIB_DIR = "${pkgs.openssl.out}/lib";
+              OPENSSL_INCLUDE_DIR = "${pkgs.openssl.dev}/include";
+              LIBGIT2_SYS_USE_PKG_CONFIG = "1";
+              LIBSSH2_SYS_USE_PKG_CONFIG = "1";
+              LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath buildInputs;
+
+              meta = with pkgs.lib; {
+                inherit description;
+                homepage = "https://github.com/KaheroH/forgelink";
+                license = licenses.mit;
+                mainProgram = bin;
+              };
+            };
+          in
+          rec {
+            reference = mkCrate {
+              crate = "forgelink-reference";
+              bin = "forgelink";
+              description = "Forge issues, MRs and TODOs as tasks, with Taskwarrior/Timewarrior tracking";
+            };
+            mine = mkCrate {
+              crate = "mine";
+              bin = "mine";
+              description = "My own forgelink";
+            };
+            life = mkCrate {
+              crate = "life";
+              bin = "life";
+              description = "Game of Life kata and windowing experiments";
+            };
+            default = reference;
           };
-
-          inherit buildInputs nativeBuildInputs;
-
-          OPENSSL_DIR = "${pkgs.openssl.dev}";
-          OPENSSL_LIB_DIR = "${pkgs.openssl.out}/lib";
-          OPENSSL_INCLUDE_DIR = "${pkgs.openssl.dev}/include";
-          LIBGIT2_SYS_USE_PKG_CONFIG = "1";
-          LIBSSH2_SYS_USE_PKG_CONFIG = "1";
-
-          meta = with pkgs.lib; {
-            description = "Connect git forges to external tools - MR watching, issue sync, and more";
-            homepage = "https://github.com/KaheroH/forgelink";
-            license = licenses.mit;
-            maintainers = [ ];
-          };
-        };
       }
     );
 }

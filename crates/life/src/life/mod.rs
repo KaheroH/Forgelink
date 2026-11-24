@@ -1,7 +1,8 @@
 use clap::Parser;
 use std::{cell::RefCell, rc::Rc};
 
-mod graphics;
+pub mod graphics;
+pub mod tui;
 
 // Kata: Game of Life
 //

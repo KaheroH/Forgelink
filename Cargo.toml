@@ -1,54 +1,8 @@
-[package]
-name = "forgelink"
-version = "0.1.0"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 edition = "2024"
-description = "Connect git forges to external tools - MR watching, issue sync, and more"
 authors = ["KaheroH"]
-
-[dependencies]
-# Async runtime
-tokio = { version = "1", features = ["full"] }
-
-# Forge API clients
-octocrab = "0.41"  # GitHub API client
-gitlab = "0.1610"  # GitLab API client
-
-# Serialization
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-toml = "0.8"
-
-# CLI
-clap = { version = "4", features = ["derive"] }
-
-# Git operations
-git2 = "0.19"
-
-# Error handling
-anyhow = "1"
-thiserror = "2"
-
-# Logging
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-# Time handling
-chrono = { version = "0.4", features = ["serde"] }
-
-# URL parsing
-url = "2"
-
-# Regex for comment parsing
-regex = "1"
-
-# Async trait
-async-trait = "0.1"
-
-# Directory paths
-dirs-next = "2"
-
-# URL encoding
-urlencoding = "2"
-rand = "0.10.3"
-prev-iter = "0.2.0"
-winit = "0.30.13"
+license = "MIT"

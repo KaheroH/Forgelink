@@ -1,0 +1,492 @@
+//! Application state and the operations on it, independent of how it's drawn.
+//!
+//! Slow work (HTTP, `task`, `timew`) runs on the tokio runtime and reports back as a `Msg` over
+//! a channel. The UI thread never awaits: it draws, polls keys, and drains messages. That keeps
+//! the event loop simple and means the terminal can be handed to `$EDITOR` at any moment.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use chrono::{DateTime, Local, NaiveDate, Utc};
+
+use crate::config::{Config, TimeMode};
+use crate::forge::{self, Forge, ForgeAction};
+use crate::model::{Comment, WorkItem, merge_duplicates};
+use crate::next_steps::{self, NextStep};
+use crate::tracker::{DayLog, Status, Tracker};
+
+pub struct Row {
+    pub item: WorkItem,
+    pub steps: Vec<NextStep>,
+}
+
+pub struct ForgeState {
+    pub name: String,
+    pub items: Vec<WorkItem>,
+    pub error: Option<String>,
+    pub loading: bool,
+    pub fetched_at: Option<DateTime<Local>>,
+}
+
+/// Comments as fetched for one version of an item. A newer `updated_at` on the item means
+/// something happened (often a new comment), so they're fetched again.
+pub struct Comments {
+    pub updated_at: DateTime<Utc>,
+    pub result: Result<Vec<Comment>, String>,
+}
+
+pub struct Message {
+    pub text: String,
+    pub error: bool,
+    pub at: Instant,
+}
+
+/// Everything panes are allowed to read.
+pub struct AppState {
+    pub forges: Vec<ForgeState>,
+    pub rows: Vec<Row>,
+    pub selected: Option<String>,
+    pub filter: String,
+    pub tracking: Status,
+    pub time_mode: TimeMode,
+    pub log_date: NaiveDate,
+    pub log: Option<Result<DayLog, String>>,
+    /// Keyed by `WorkItem::key`. Missing means not fetched yet.
+    pub comments: HashMap<String, Comments>,
+    pub message: Option<Message>,
+}
+
+impl AppState {
+    pub fn loading(&self) -> bool {
+        self.forges.iter().any(|f| f.loading)
+    }
+
+    /// Rows matching the filter, in display order.
+    pub fn visible(&self) -> Vec<&Row> {
+        let needle = self.filter.to_lowercase();
+        self.rows
+            .iter()
+            .filter(|r| {
+                needle.is_empty()
+                    || [
+                        &r.item.title,
+                        &r.item.reference,
+                        &r.item.project,
+                        &r.item.forge,
+                    ]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(&needle))
+                    || r.item
+                        .labels
+                        .iter()
+                        .any(|l| l.to_lowercase().contains(&needle))
+            })
+            .collect()
+    }
+
+    pub fn selected_row(&self) -> Option<&Row> {
+        let key = self.selected.as_deref()?;
+        self.rows.iter().find(|r| r.item.key() == key)
+    }
+
+    pub fn is_tracking(&self, item: &WorkItem) -> bool {
+        self.tracking.active.as_ref().and_then(|a| a.url.as_deref()) == Some(item.url.as_str())
+    }
+
+    /// Move the selection within the visible rows. `delta` is clamped, `isize::MIN/MAX` jump to the ends.
+    pub fn move_selection(&mut self, delta: isize) {
+        let keys: Vec<String> = self
+            .visible()
+            .iter()
+            .map(|r| r.item.key().to_string())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let current = self
+            .selected
+            .as_ref()
+            .and_then(|k| keys.iter().position(|v| v == k));
+        let next = match current {
+            None => 0,
+            Some(i) => i.saturating_add_signed(delta).min(keys.len() - 1),
+        };
+        self.selected = Some(keys[next].clone());
+    }
+
+    /// Make sure something visible is selected after the rows or filter changed.
+    fn fix_selection(&mut self) {
+        let visible = self.visible();
+        let still_there = self
+            .selected
+            .as_ref()
+            .is_some_and(|k| visible.iter().any(|r| r.item.key() == k));
+        if !still_there {
+            self.selected = visible.first().map(|r| r.item.key().to_string());
+        }
+    }
+
+    pub fn set_filter(&mut self, filter: String) {
+        self.filter = filter;
+        self.fix_selection();
+    }
+
+    fn rebuild_rows(&mut self) {
+        let all = self
+            .forges
+            .iter()
+            .flat_map(|f| f.items.iter().cloned())
+            .collect();
+        let mut rows: Vec<Row> = merge_duplicates(all)
+            .into_iter()
+            .map(|item| Row {
+                steps: next_steps::suggest(&item),
+                item,
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            next_steps::urgency(&b.steps)
+                .cmp(&next_steps::urgency(&a.steps))
+                .then(b.item.updated_at.cmp(&a.item.updated_at))
+        });
+        self.rows = rows;
+        self.fix_selection();
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>, error: bool) {
+        self.message = Some(Message {
+            text: text.into(),
+            error,
+            at: Instant::now(),
+        });
+    }
+}
+
+/// Results of background jobs.
+pub enum Msg {
+    Fetched {
+        forge: String,
+        result: Result<Vec<WorkItem>>,
+    },
+    Tracking(Result<Status>),
+    Day(NaiveDate, Result<DayLog>),
+    Comments {
+        key: String,
+        updated_at: DateTime<Utc>,
+        result: Result<Vec<Comment>>,
+    },
+    /// A write finished. `refetch` names the forge whose data it changed.
+    Done {
+        result: Result<String>,
+        refetch: Option<String>,
+    },
+}
+
+pub struct App {
+    pub state: AppState,
+    pub open_cmd: String,
+    forges: Vec<Arc<dyn Forge>>,
+    tracker: Arc<Tracker>,
+    rt: tokio::runtime::Handle,
+    tx: mpsc::Sender<Msg>,
+    rx: mpsc::Receiver<Msg>,
+    refresh_every: Duration,
+    last_refresh: Instant,
+    last_status: Instant,
+    comments_pending: HashSet<String>,
+    /// The selected key and when it became selected, to wait for the selection to settle.
+    settled: Option<(String, Instant)>,
+}
+
+impl App {
+    pub fn new(cfg: &Config, rt: tokio::runtime::Handle) -> Result<App> {
+        let forges = cfg
+            .forges
+            .iter()
+            .map(forge::build)
+            .collect::<Result<Vec<_>>>()?;
+        let tracker = Arc::new(rt.block_on(Tracker::new(&cfg.taskwarrior)));
+        let (tx, rx) = mpsc::channel();
+        let state = AppState {
+            forges: forges
+                .iter()
+                .map(|f| ForgeState {
+                    name: f.name().into(),
+                    items: vec![],
+                    error: None,
+                    loading: false,
+                    fetched_at: None,
+                })
+                .collect(),
+            rows: vec![],
+            selected: None,
+            filter: String::new(),
+            tracking: Status::default(),
+            time_mode: tracker.mode(),
+            log_date: Local::now().date_naive(),
+            log: None,
+            comments: HashMap::new(),
+            message: None,
+        };
+        let mut app = App {
+            state,
+            open_cmd: cfg.open_cmd.clone(),
+            forges,
+            tracker,
+            rt,
+            tx,
+            rx,
+            refresh_every: Duration::from_secs(cfg.refresh_secs.max(30)),
+            last_refresh: Instant::now(),
+            last_status: Instant::now(),
+            comments_pending: HashSet::new(),
+            settled: None,
+        };
+        app.refresh();
+        app.refresh_tracking();
+        app.load_day();
+        Ok(app)
+    }
+
+    fn spawn(&self, job: impl Future<Output = Msg> + Send + 'static) {
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            // The receiver only goes away on quit, when nobody cares about the result.
+            let _ = tx.send(job.await);
+        });
+    }
+
+    pub fn refresh(&mut self) {
+        self.last_refresh = Instant::now();
+        // Give failed comment fetches another go; good ones refresh when their item changes.
+        self.state.comments.retain(|_, c| c.result.is_ok());
+        for i in 0..self.forges.len() {
+            self.refetch(i);
+        }
+    }
+
+    fn refetch(&mut self, index: usize) {
+        let forge = self.forges[index].clone();
+        self.state.forges[index].loading = true;
+        self.spawn(async move {
+            Msg::Fetched {
+                forge: forge.name().to_string(),
+                result: forge.fetch().await,
+            }
+        });
+    }
+
+    /// Fetch comments for the selected item once the selection has rested for a moment, so
+    /// holding `j` doesn't fire one request per row it passes.
+    fn load_comments(&mut self) {
+        let Some(item) = self.state.selected_row().map(|r| &r.item) else {
+            return;
+        };
+        let fresh = self
+            .state
+            .comments
+            .get(item.key())
+            .is_some_and(|c| c.updated_at == item.updated_at);
+        if fresh || self.comments_pending.contains(item.key()) {
+            return;
+        }
+        match &self.settled {
+            Some((key, since)) if key == item.key() => {
+                if since.elapsed() < Duration::from_millis(300) {
+                    return;
+                }
+            }
+            _ => {
+                self.settled = Some((item.key().to_string(), Instant::now()));
+                return;
+            }
+        }
+        let Some(forge) = self.forges.iter().find(|f| f.name() == item.forge).cloned() else {
+            return;
+        };
+        let item = item.clone();
+        self.comments_pending.insert(item.key().to_string());
+        self.spawn(async move {
+            Msg::Comments {
+                key: item.key().to_string(),
+                updated_at: item.updated_at,
+                result: forge.comments(&item).await,
+            }
+        });
+    }
+
+    pub fn refresh_tracking(&mut self) {
+        self.last_status = Instant::now();
+        let tracker = self.tracker.clone();
+        self.spawn(async move { Msg::Tracking(tracker.status().await) });
+    }
+
+    pub fn load_day(&mut self) {
+        let tracker = self.tracker.clone();
+        let date = self.state.log_date;
+        self.spawn(async move { Msg::Day(date, tracker.day_log(date).await) });
+    }
+
+    pub fn shift_day(&mut self, days: i64) {
+        self.state.log_date = match days {
+            0 => Local::now().date_naive(),
+            n => self.state.log_date + chrono::Duration::days(n),
+        };
+        self.state.log = None;
+        self.load_day();
+    }
+
+    fn selected_item(&mut self) -> Option<WorkItem> {
+        let item = self.state.selected_row().map(|r| r.item.clone());
+        if item.is_none() {
+            self.state.notify("Nothing selected", true);
+        }
+        item
+    }
+
+    pub fn toggle_tracking(&mut self) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        let tracker = self.tracker.clone();
+        self.spawn(async move {
+            Msg::Done {
+                result: tracker.toggle(&item).await,
+                refetch: None,
+            }
+        });
+    }
+
+    pub fn stop_tracking(&mut self) {
+        let tracker = self.tracker.clone();
+        self.spawn(async move {
+            Msg::Done {
+                result: tracker.stop().await,
+                refetch: None,
+            }
+        });
+    }
+
+    pub fn annotate(&mut self, text: String) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        let tracker = self.tracker.clone();
+        self.spawn(async move {
+            Msg::Done {
+                result: tracker.annotate(&item, &text).await,
+                refetch: None,
+            }
+        });
+    }
+
+    pub fn perform(&mut self, action: ForgeAction) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        let Some(forge) = self.forges.iter().find(|f| f.name() == item.forge).cloned() else {
+            self.state
+                .notify(format!("No forge named {}", item.forge), true);
+            return;
+        };
+        self.state.notify(format!("{}…", action.verb()), false);
+        self.spawn(async move {
+            Msg::Done {
+                result: forge.perform(&item, &action).await,
+                refetch: Some(forge.name().to_string()),
+            }
+        });
+    }
+
+    pub fn open_selected(&mut self) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        let mut parts = self.open_cmd.split_whitespace();
+        let Some(program) = parts.next() else { return };
+        let spawned = std::process::Command::new(program)
+            .args(parts)
+            .arg(&item.url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if let Err(e) = spawned {
+            self.state.notify(format!("{}: {e}", self.open_cmd), true);
+        }
+    }
+
+    /// Apply finished jobs and kick off periodic refreshes. Called every frame.
+    pub fn tick(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            self.handle(msg);
+        }
+        self.load_comments();
+        if self.last_refresh.elapsed() >= self.refresh_every {
+            self.refresh();
+        }
+        if self.last_status.elapsed() >= Duration::from_secs(60) {
+            self.refresh_tracking();
+        }
+        if self
+            .state
+            .message
+            .as_ref()
+            .is_some_and(|m| m.at.elapsed() > Duration::from_secs(6))
+        {
+            self.state.message = None;
+        }
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Fetched { forge, result } => {
+                let Some(fs) = self.state.forges.iter_mut().find(|f| f.name == forge) else {
+                    return;
+                };
+                fs.loading = false;
+                match result {
+                    Ok(items) => {
+                        fs.items = items;
+                        fs.error = None;
+                        fs.fetched_at = Some(Local::now());
+                    }
+                    // Keep the stale items: something to look at beats an empty list.
+                    Err(e) => fs.error = Some(format!("{e:#}")),
+                }
+                self.state.rebuild_rows();
+            }
+            Msg::Tracking(Ok(status)) => self.state.tracking = status,
+            Msg::Tracking(Err(e)) => self.state.notify(format!("tracking: {e:#}"), true),
+            Msg::Day(date, result) if date == self.state.log_date => {
+                self.state.log = Some(result.map_err(|e| format!("{e:#}")))
+            }
+            Msg::Day(..) => {}
+            Msg::Comments {
+                key,
+                updated_at,
+                result,
+            } => {
+                self.comments_pending.remove(&key);
+                let result = result.map_err(|e| format!("{e:#}"));
+                self.state.comments.insert(key, Comments { updated_at, result });
+            }
+            Msg::Done { result, refetch } => {
+                match result {
+                    Ok(text) => self.state.notify(text, false),
+                    Err(e) => self.state.notify(format!("{e:#}"), true),
+                }
+                match refetch.and_then(|name| self.forges.iter().position(|f| f.name() == name)) {
+                    Some(i) => self.refetch(i),
+                    // Not a forge write, so it was a tracker write.
+                    None => {
+                        self.refresh_tracking();
+                        self.load_day();
+                    }
+                }
+            }
+        }
+    }
+}
