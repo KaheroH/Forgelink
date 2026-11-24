@@ -62,6 +62,7 @@ pub enum Command {
     /// Narrow the items list to one epic, or stop narrowing.
     FilterEpic(Option<String>),
     ClearFilters,
+    ToggleWaiting,
     Help,
     ShiftDay(i64),
     FocusNext,
@@ -122,6 +123,7 @@ const KEYS: &[(&str, &str)] = &[
     ("H", "tables: show or hide column headers"),
     ("/", "filter items"),
     ("Esc", "clear the filter and epic narrowing"),
+    ("W", "show or hide items whose start date is ahead"),
     ("Enter", "epics: narrow items to the epic"),
     ("r", "refresh everything"),
     ("h/l t", "log: previous/next day, today"),
@@ -368,6 +370,7 @@ impl Ui {
                 })
             }
             Command::FilterEpic(epic) => app.state.set_epic_filter(epic),
+            Command::ToggleWaiting => app.state.toggle_waiting(),
             Command::ClearFilters => {
                 app.state.set_filter(String::new());
                 app.state.set_epic_filter(None);
@@ -615,6 +618,7 @@ fn global_key(key: KeyEvent) -> Option<Command> {
         KeyCode::Char('d') => Command::ClearTodo,
         KeyCode::Char('/') => Command::Filter,
         KeyCode::Esc => Command::ClearFilters,
+        KeyCode::Char('W') => Command::ToggleWaiting,
         KeyCode::Char('?') => Command::Help,
         KeyCode::Tab => Command::FocusNext,
         KeyCode::BackTab => Command::FocusPrev,

@@ -194,6 +194,8 @@ pub struct WorkItem {
     pub mr: Option<MrStatus>,
     /// URL of the epic this item belongs to, matching `Epic::url`.
     pub epic: Option<String>,
+    /// Before this date the item is waiting: hidden in the list, and `wait`ing in Taskwarrior.
+    pub start_date: Option<NaiveDate>,
     pub due_date: Option<NaiveDate>,
 }
 
@@ -218,6 +220,11 @@ impl WorkItem {
     /// Mine to drive forward, as opposed to someone else's that I review.
     pub fn is_mine(&self) -> bool {
         self.has_role(Role::Author) || self.has_role(Role::Assignee)
+    }
+
+    /// Not to be worked on yet. A pending TODO overrides that: someone wants an answer now.
+    pub fn is_waiting(&self, today: NaiveDate) -> bool {
+        self.todo.is_none() && self.start_date.is_some_and(|d| d > today)
     }
 
     /// The Taskwarrior description, which the Timewarrior hook also adds as a tag.
@@ -284,6 +291,9 @@ pub fn merge_duplicates(items: Vec<WorkItem>) -> Vec<WorkItem> {
                 if existing.due_date.is_none() {
                     existing.due_date = item.due_date;
                 }
+                if existing.start_date.is_none() {
+                    existing.start_date = item.start_date;
+                }
                 if existing.kind == ItemKind::Other {
                     existing.kind = item.kind;
                 }
@@ -327,6 +337,7 @@ pub(crate) fn sample(url: &str) -> WorkItem {
         updated_at: Utc::now(),
         mr: None,
         epic: None,
+        start_date: None,
         due_date: None,
     }
 }
@@ -334,6 +345,22 @@ pub(crate) fn sample(url: &str) -> WorkItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_until_the_start_date_unless_there_is_a_todo() {
+        let today: NaiveDate = "2026-11-24".parse().unwrap();
+        let mut item = sample("u");
+        assert!(!item.is_waiting(today));
+        item.start_date = Some(today);
+        assert!(!item.is_waiting(today), "starts today, so not waiting");
+        item.start_date = today.succ_opt();
+        assert!(item.is_waiting(today));
+        item.todo = Some(TodoInfo {
+            id: "1".into(),
+            reason: TodoReason::Mentioned,
+        });
+        assert!(!item.is_waiting(today));
+    }
 
     #[test]
     fn merges_roles_and_todos_by_url() {

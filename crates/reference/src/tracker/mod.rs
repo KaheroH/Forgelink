@@ -112,6 +112,28 @@ impl Tracker {
         Ok(DayLog { intervals, notes })
     }
 
+    /// Copy start and due dates from the forge onto tasks that already exist. Tasks are still
+    /// only created on demand; this keeps the ones that were in step when dates change.
+    /// Returns how many tasks changed.
+    pub async fn sync_dates(&self, items: &[WorkItem]) -> Result<usize> {
+        let today = Local::now().date_naive();
+        let mut changed = 0;
+        for task in self.tw.open().await? {
+            let Some(item) = items
+                .iter()
+                .find(|i| task.forgeurl.as_deref() == Some(i.url.as_str()))
+            else {
+                continue;
+            };
+            let changes = taskwarrior::date_changes(&task, item, today);
+            if !changes.is_empty() {
+                self.tw.modify(task.uuid, &changes).await?;
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
     /// Start tracking `item`, or stop if it is what's already being tracked.
     pub async fn toggle(&self, item: &WorkItem) -> Result<String> {
         let active = self.tw.active().await?;

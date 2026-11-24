@@ -33,6 +33,11 @@ impl Pane for Items {
                 .map_or(url.as_str(), |e| &e.reference);
             title.push_str(&format!(" in {epic}"));
         }
+        match state.waiting() {
+            0 => {}
+            n if state.show_waiting => title.push_str(&format!(" · {n} waiting shown")),
+            n => title.push_str(&format!(" · {n} waiting, W shows")),
+        }
         title.push_str(&format!(" · {}", state.items_sort.describe()));
         title
     }
@@ -87,6 +92,7 @@ impl Pane for Items {
         columns.push(("next step", Some(ItemSort::Urgency)));
         widths.push(Constraint::Fill(2));
 
+        let today = chrono::Local::now().date_naive();
         let rows = visible.iter().map(|row| {
             let item = &row.item;
             let next = &row.steps[0];
@@ -94,6 +100,8 @@ impl Pane for Items {
                 Span::styled("⏱", theme::TRACKING)
             } else if item.todo.is_some() {
                 Span::styled("●", theme::TODO)
+            } else if item.is_waiting(today) {
+                Span::styled("◌", theme::DIM)
             } else {
                 Span::raw(" ")
             };

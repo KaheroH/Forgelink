@@ -4,6 +4,7 @@
 //! call passes the definition as `rc.` overrides, so there is no setup step.
 
 use anyhow::{Context, Result, bail};
+use chrono::{Local, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncWriteExt, process::Command};
 use uuid::Uuid;
@@ -29,6 +30,10 @@ pub struct Task {
     /// Taskwarrior's compact UTC format, `20261124T153000Z`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<String>,
     #[serde(default, skip_serializing)]
     pub annotations: Vec<Annotation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,6 +45,46 @@ pub struct Annotation {
     pub entry: String,
     pub description: String,
 }
+
+/// Taskwarrior's compact UTC stamp for a local time of day on `date`.
+fn stamp(date: NaiveDate, time: NaiveTime) -> Option<String> {
+    let local = date.and_time(time).and_local_timezone(Local).earliest()?;
+    Some(
+        local
+            .with_timezone(&Utc)
+            .format("%Y%m%dT%H%M%SZ")
+            .to_string(),
+    )
+}
+
+/// The end of the due day, so the task turns overdue when the day is over rather than as it
+/// begins (which is what a bare `due:2026-12-31` would mean).
+pub fn due_stamp(item: &WorkItem) -> Option<String> {
+    stamp(item.due_date?, NaiveTime::from_hms_opt(23, 59, 59)?)
+}
+
+/// The start of the start day, and only while it's ahead: a past `wait` does nothing.
+pub fn wait_stamp(item: &WorkItem, today: NaiveDate) -> Option<String> {
+    let start = item.start_date.filter(|d| *d > today)?;
+    stamp(start, NaiveTime::MIN)
+}
+
+/// `modify` arguments that bring a task's dates in line with its item. The forge wins when it
+/// has a date. When it has none the task is left alone, so dates you set yourself survive.
+pub fn date_changes(task: &Task, item: &WorkItem, today: NaiveDate) -> Vec<String> {
+    let mut changes = vec![];
+    if let Some(due) = due_stamp(item).filter(|d| task.due.as_ref() != Some(d)) {
+        changes.push(format!("due:{due}"));
+    }
+    if let Some(wait) = wait_stamp(item, today).filter(|w| task.wait.as_ref() != Some(w)) {
+        changes.push(format!("wait:{wait}"));
+    }
+    changes
+}
+
+/// Matches waiting tasks too. Since Taskwarrior 3 those drop out of `status:pending`, even
+/// though `export` reports them as pending.
+const OPEN: &[&str] = &["(", "status:pending", "or", "status:waiting", ")"];
 
 pub struct Taskwarrior {
     pub tag: String,
@@ -91,12 +136,29 @@ impl Taskwarrior {
     }
 
     pub async fn find(&self, item: &WorkItem) -> Result<Option<Task>> {
-        let tasks = self
-            .export(&[&format!("+{}", self.tag), "status:pending"])
-            .await?;
-        Ok(tasks
+        Ok(self
+            .open()
+            .await?
             .into_iter()
             .find(|t| t.forgeurl.as_deref() == Some(item.url.as_str())))
+    }
+
+    /// Our pending and waiting tasks.
+    pub async fn open(&self) -> Result<Vec<Task>> {
+        let tag = format!("+{}", self.tag);
+        let filter: Vec<&str> = std::iter::once(tag.as_str())
+            .chain(OPEN.iter().copied())
+            .collect();
+        self.export(&filter).await
+    }
+
+    pub async fn modify(&self, uuid: Uuid, changes: &[String]) -> Result<()> {
+        let uuid = uuid.to_string();
+        let args: Vec<&str> = [uuid.as_str(), "modify"]
+            .into_iter()
+            .chain(changes.iter().map(String::as_str))
+            .collect();
+        self.run(&args, None).await.map(drop)
     }
 
     pub async fn find_or_create(&self, item: &WorkItem) -> Result<Task> {
@@ -112,6 +174,8 @@ impl Taskwarrior {
             project: Some(item.repo_name().to_string()),
             tags: vec![self.tag.clone(), item.kind.tag().to_string()],
             start: None,
+            due: due_stamp(item),
+            wait: wait_stamp(item, Local::now().date_naive()),
             annotations: vec![],
             forgeurl: Some(item.url.clone()),
         };
@@ -155,5 +219,55 @@ fn expand(path: &str) -> std::path::PathBuf {
     match path.strip_prefix("~/") {
         Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
         None => path.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::sample;
+
+    fn task() -> Task {
+        Task {
+            uuid: Uuid::nil(),
+            description: "d".into(),
+            status: "pending".into(),
+            project: None,
+            tags: vec![],
+            start: None,
+            due: None,
+            wait: None,
+            annotations: vec![],
+            forgeurl: None,
+        }
+    }
+
+    #[test]
+    fn copies_forge_dates_and_leaves_missing_ones_alone() {
+        let today: NaiveDate = "2026-11-24".parse().unwrap();
+        let mut item = sample("u");
+        let mut t = task();
+        t.due = Some("20990101T000000Z".into());
+        assert!(
+            date_changes(&t, &item, today).is_empty(),
+            "no forge dates, so a hand-set due stays"
+        );
+
+        item.due_date = Some("2026-12-31".parse().unwrap());
+        item.start_date = Some("2026-12-01".parse().unwrap());
+        let changes = date_changes(&t, &item, today);
+        assert_eq!(changes.len(), 2);
+        assert!(changes[0].starts_with("due:2026123") || changes[0].starts_with("due:20270101"));
+
+        t.due = due_stamp(&item);
+        t.wait = wait_stamp(&item, today);
+        assert!(date_changes(&t, &item, today).is_empty(), "already in step");
+    }
+
+    #[test]
+    fn a_start_date_that_has_passed_sets_no_wait() {
+        let mut item = sample("u");
+        item.start_date = Some("2026-11-01".parse().unwrap());
+        assert_eq!(wait_stamp(&item, "2026-11-24".parse().unwrap()), None);
     }
 }

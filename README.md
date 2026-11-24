@@ -67,6 +67,11 @@ Nothing is synced up front. A task is created the first time I start tracking or
 - the repo name as its project
 - the tags `forgelink` and `mr`/`issue`
 - a `forgeurl` UDA, which is how forgelink finds the task again
+- `due` at the end of the issue's due day, and `wait` until its start date when that is still ahead
+
+Dates keep in step after that: every refresh copies the forge's start and due dates onto tasks that already exist. The forge wins when it has a date. When it has none, the task is left alone, so a date you set yourself survives. Only GitLab has these dates. Its REST API has returned `start_date` on issues since 18.x.
+
+Items whose start date is ahead are hidden from the list until that day, the way `wait` hides a task. `W` shows them, marked `◌`. An item with a pending TODO is never hidden, because someone is waiting on you.
 
 forgelink defines the UDA on the command line with `rc.` overrides, so no `.taskrc` change is required. To see the URL in `task` reports as well, add:
 
@@ -96,6 +101,7 @@ A / M    approve / merge (asks first)              d     mark TODO done
 /        filter                                    r     refresh
 < / >    sort by previous / next key               I     invert the sort
 H        show/hide column headers                  Esc   clear filter and epic
+W        show items whose start date is ahead
 Enter    (epics) narrow items to the epic
 1-9      switch view                               Tab   next pane
 ^w v     split side by side                        ^w s  split stacked

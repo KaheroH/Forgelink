@@ -55,6 +55,8 @@ pub struct AppState {
     pub filter: String,
     /// URL of the epic the items list is narrowed to.
     pub epic_filter: Option<String>,
+    /// Show items whose start date is still ahead.
+    pub show_waiting: bool,
     /// Shared rather than per pane, because the selection moves through rows in display order.
     pub items_sort: Sort<ItemSort>,
     /// Where epics panes start; each keeps its own sort after that.
@@ -79,9 +81,11 @@ impl AppState {
     /// Rows matching the filter, in display order.
     pub fn visible(&self) -> Vec<&Row> {
         let needle = self.filter.to_lowercase();
+        let today = Local::now().date_naive();
         self.rows
             .iter()
             .filter(|r| self.epic_filter.is_none() || r.item.epic == self.epic_filter)
+            .filter(|r| self.show_waiting || !r.item.is_waiting(today))
             .filter(|r| {
                 needle.is_empty()
                     || [
@@ -135,6 +139,20 @@ impl AppState {
             .iter()
             .flat_map(|f| &f.epics)
             .find(|e| e.url == url)
+    }
+
+    /// Items hidden because they haven't started yet.
+    pub fn waiting(&self) -> usize {
+        let today = Local::now().date_naive();
+        self.rows
+            .iter()
+            .filter(|r| r.item.is_waiting(today))
+            .count()
+    }
+
+    pub fn toggle_waiting(&mut self) {
+        self.show_waiting = !self.show_waiting;
+        self.fix_selection();
     }
 
     pub fn set_epic_filter(&mut self, epic: Option<String>) {
@@ -228,6 +246,8 @@ pub enum Msg {
         result: Result<Vec<Epic>>,
     },
     Tracking(Result<Status>),
+    /// Forge dates copied onto existing tasks; the number that changed.
+    DatesSynced(Result<usize>),
     Day(NaiveDate, Result<DayLog>),
     Comments {
         key: String,
@@ -283,6 +303,7 @@ impl App {
             selected: None,
             filter: String::new(),
             epic_filter: None,
+            show_waiting: false,
             items_sort: Sort::new(cfg.ui.sort.items),
             epics_sort: Sort::new(cfg.ui.sort.epics),
             headers: cfg.ui.headers,
@@ -521,16 +542,24 @@ impl App {
                     return;
                 };
                 fs.loading = false;
-                match result {
+                let fresh = match result {
                     Ok(items) => {
                         fs.items = items;
                         fs.error = None;
                         fs.fetched_at = Some(Local::now());
+                        Some(fs.items.clone())
                     }
                     // Keep the stale items: something to look at beats an empty list.
-                    Err(e) => fs.error = Some(format!("{e:#}")),
-                }
+                    Err(e) => {
+                        fs.error = Some(format!("{e:#}"));
+                        None
+                    }
+                };
                 self.state.rebuild_rows();
+                if let Some(items) = fresh {
+                    let tracker = self.tracker.clone();
+                    self.spawn(async move { Msg::DatesSynced(tracker.sync_dates(&items).await) });
+                }
             }
             Msg::Epics { forge, result } => {
                 let Some(fs) = self.state.forges.iter_mut().find(|f| f.name == forge) else {
@@ -544,6 +573,11 @@ impl App {
                     Err(e) => fs.epic_error = Some(format!("{e:#}")),
                 }
             }
+            Msg::DatesSynced(Ok(0)) => {}
+            Msg::DatesSynced(Ok(n)) => self
+                .state
+                .notify(format!("Copied forge dates onto {n} task(s)"), false),
+            Msg::DatesSynced(Err(e)) => self.state.notify(format!("task dates: {e:#}"), true),
             Msg::Tracking(Ok(status)) => self.state.tracking = status,
             Msg::Tracking(Err(e)) => self.state.notify(format!("tracking: {e:#}"), true),
             Msg::Day(date, result) if date == self.state.log_date => {

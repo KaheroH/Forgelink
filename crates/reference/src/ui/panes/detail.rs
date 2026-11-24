@@ -104,6 +104,17 @@ impl Pane for Detail {
         if let Some(p) = &row.priority {
             lines.push(field("priority", p.label.clone()));
         }
+        if let Some(start) = item.start_date {
+            let style = if start > Local::now().date_naive() {
+                theme::WARN
+            } else {
+                Style::new()
+            };
+            lines.push(field(
+                "starts",
+                Span::styled(start.format("%a %d %b %Y").to_string(), style),
+            ));
+        }
         if let Some(due) = item.due_date {
             lines.push(field("due", due.format("%a %d %b %Y").to_string()));
         }

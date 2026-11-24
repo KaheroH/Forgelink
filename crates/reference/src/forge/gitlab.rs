@@ -52,6 +52,9 @@ struct Issue {
     /// Premium only; absent or null otherwise.
     #[serde(default)]
     epic: Option<EpicLink>,
+    /// Newer than the due date: GitLab 18 brought it over from work items.
+    #[serde(default)]
+    start_date: Option<NaiveDate>,
     due_date: Option<NaiveDate>,
 }
 
@@ -232,6 +235,7 @@ impl GitLab {
             updated_at: issue.updated_at,
             mr: None,
             epic: issue.epic.map(|e| self.absolute(&e.url)),
+            start_date: issue.start_date,
             due_date: issue.due_date,
         }
     }
@@ -277,6 +281,7 @@ impl GitLab {
             mr: Some(status),
             // The MR API doesn't say; an MR's epic is its issue's, which we don't follow.
             epic: None,
+            start_date: None,
             due_date: None,
         }
     }
@@ -346,6 +351,7 @@ impl GitLab {
             updated_at: todo.updated_at,
             mr: None,
             epic: t["epic"]["url"].as_str().map(|u| self.absolute(u)),
+            start_date: t["start_date"].as_str().and_then(|d| d.parse().ok()),
             due_date: t["due_date"].as_str().and_then(|d| d.parse().ok()),
         }
     }

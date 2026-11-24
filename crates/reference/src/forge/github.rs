@@ -224,6 +224,7 @@ impl GitHub {
             updated_at: item.updated_at,
             mr: is_pr.then(MrStatus::default),
             epic: None,
+            start_date: None,
             due_date: None,
         }
     }
@@ -344,6 +345,7 @@ impl GitHub {
             updated_at: n.updated_at,
             mr: None,
             epic: None,
+            start_date: None,
             due_date: None,
         }
     }
