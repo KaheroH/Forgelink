@@ -3,7 +3,7 @@
 //! This is a pure function over `WorkItem`, so it is the easiest part of the app to unit test and
 //! the most personal: tweak the rules and urgencies to match how you actually work.
 
-use chrono::Utc;
+use chrono::{Local, Utc};
 
 use crate::model::{ItemKind, MergeState, PipelineState, Role, TodoReason, WorkItem};
 
@@ -152,6 +152,23 @@ pub fn suggest(item: &WorkItem) -> Vec<NextStep> {
             }
             steps.push(step("Start work and track time", Hint::Track, 5));
         }
+        // No forge to wait on, so the due date is the only signal there is.
+        (ItemKind::Task, _) => {
+            let days = item
+                .due_date
+                .map(|d| (d - Local::now().date_naive()).num_days());
+            match days {
+                Some(d) if d < 0 => steps.push(step(
+                    format!("Overdue {}d – finish or reschedule", -d),
+                    Hint::MarkDone,
+                    8,
+                )),
+                Some(0) => steps.push(step("Due today", Hint::Track, 7)),
+                Some(d) if d <= 3 => steps.push(step(format!("Due in {d}d"), Hint::Track, 6)),
+                _ => steps.push(step("Work on it", Hint::Track, 3)),
+            }
+            steps.push(step("Mark done when finished", Hint::MarkDone, 1));
+        }
         _ => {}
     }
 
@@ -186,6 +203,16 @@ mod tests {
         item.roles = vec![Role::Author];
         item.mr = Some(mr);
         item
+    }
+
+    #[test]
+    fn overdue_tasks_say_so() {
+        let mut item = sample("task:x");
+        item.kind = ItemKind::Task;
+        item.due_date = Local::now().date_naive().pred_opt();
+        let steps = suggest(&item);
+        assert_eq!(steps[0].label, "Overdue 1d – finish or reschedule");
+        assert_eq!(steps[0].hint, Hint::MarkDone);
     }
 
     #[test]

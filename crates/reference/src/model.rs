@@ -5,12 +5,17 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 
+/// Plain tasks have no web page, so their key is made up: `task:<uuid>`.
+pub const TASK_URL: &str = "task:";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
     Issue,
     MergeRequest,
     /// A TODO/notification whose target is neither an issue nor an MR (commit, epic, release…).
     Other,
+    /// A Taskwarrior task with no forge behind it.
+    Task,
 }
 
 impl ItemKind {
@@ -19,6 +24,7 @@ impl ItemKind {
             ItemKind::Issue => "ISS",
             ItemKind::MergeRequest => "MR",
             ItemKind::Other => "•",
+            ItemKind::Task => "TSK",
         }
     }
 
@@ -27,6 +33,7 @@ impl ItemKind {
             ItemKind::Issue => "issue",
             ItemKind::MergeRequest => "mr",
             ItemKind::Other => "other",
+            ItemKind::Task => "task",
         }
     }
 }
@@ -220,6 +227,14 @@ impl WorkItem {
     /// Mine to drive forward, as opposed to someone else's that I review.
     pub fn is_mine(&self) -> bool {
         self.has_role(Role::Author) || self.has_role(Role::Assignee)
+    }
+
+    /// For plain Taskwarrior tasks, whose URL is `task:<uuid>`.
+    pub fn task_uuid(&self) -> Option<uuid::Uuid> {
+        if self.kind != ItemKind::Task {
+            return None;
+        }
+        self.url.strip_prefix(TASK_URL)?.parse().ok()
     }
 
     /// Not to be worked on yet. A pending TODO overrides that: someone wants an answer now.

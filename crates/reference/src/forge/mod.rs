@@ -10,6 +10,7 @@
 mod github;
 mod gitlab;
 mod http;
+pub mod taskwarrior;
 
 use std::sync::Arc;
 

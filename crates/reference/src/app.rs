@@ -59,6 +59,8 @@ pub struct AppState {
     pub show_waiting: bool,
     /// Shared rather than per pane, because the selection moves through rows in display order.
     pub items_sort: Sort<ItemSort>,
+    /// Group items by type before applying `items_sort`.
+    pub by_type: bool,
     /// Where epics panes start; each keeps its own sort after that.
     pub epics_sort: Sort<EpicSort>,
     /// Where table panes start; each keeps its own after that.
@@ -122,8 +124,18 @@ impl AppState {
 
     pub fn set_items_sort(&mut self, sort: Sort<ItemSort>) {
         self.items_sort = sort;
+        self.resort();
+    }
+
+    pub fn toggle_by_type(&mut self) {
+        self.by_type = !self.by_type;
+        self.resort();
+    }
+
+    fn resort(&mut self) {
+        let (sort, by_type) = (self.items_sort, self.by_type);
         self.rows
-            .sort_by(|a, b| sort::compare_rows(a, b, self.items_sort));
+            .sort_by(|a, b| sort::compare_rows(a, b, sort, by_type));
     }
 
     /// How many of my rows sit in this epic.
@@ -213,7 +225,7 @@ impl AppState {
             .iter()
             .flat_map(|f| f.items.iter().cloned())
             .collect();
-        let mut rows: Vec<Row> = merge_duplicates(all)
+        self.rows = merge_duplicates(all)
             .into_iter()
             .map(|item| Row {
                 steps: next_steps::suggest(&item),
@@ -221,8 +233,7 @@ impl AppState {
                 item,
             })
             .collect();
-        rows.sort_by(|a, b| sort::compare_rows(a, b, self.items_sort));
-        self.rows = rows;
+        self.resort();
         self.fix_selection();
     }
 
@@ -279,11 +290,15 @@ pub struct App {
 
 impl App {
     pub fn new(cfg: &Config, rt: tokio::runtime::Handle) -> Result<App> {
-        let forges = cfg
+        let mut forges = cfg
             .forges
             .iter()
             .map(forge::build)
             .collect::<Result<Vec<_>>>()?;
+        // Not configured like the others: it reads the same Taskwarrior the tracker writes.
+        forges.push(Arc::new(forge::taskwarrior::TaskSource::new(
+            &cfg.taskwarrior,
+        )));
         let tracker = Arc::new(rt.block_on(Tracker::new(&cfg.taskwarrior)));
         let (tx, rx) = mpsc::channel();
         let state = AppState {
@@ -305,6 +320,7 @@ impl App {
             epic_filter: None,
             show_waiting: false,
             items_sort: Sort::new(cfg.ui.sort.items),
+            by_type: false,
             epics_sort: Sort::new(cfg.ui.sort.epics),
             headers: cfg.ui.headers,
             priorities: cfg.priority.clone(),
@@ -484,17 +500,34 @@ impl App {
             return;
         };
         self.state.notify(format!("{}…", action.verb()), false);
+        // Finishing the task being tracked stops the clock first. The Timewarrior hook would do
+        // that on its own, but direct mode has nothing watching `task done`.
+        let stop_first = matches!(action, ForgeAction::MarkTodoDone)
+            && item.task_uuid().is_some()
+            && self.state.is_tracking(&item);
+        let tracker = self.tracker.clone();
         self.spawn(async move {
+            let result = match stop_first {
+                true => tracker.stop().await.map(drop),
+                false => Ok(()),
+            };
             Msg::Done {
-                result: forge.perform(&item, &action).await,
+                result: match result {
+                    Ok(()) => forge.perform(&item, &action).await,
+                    Err(e) => Err(e),
+                },
                 refetch: Some(forge.name().to_string()),
             }
         });
     }
 
     pub fn open_selected(&mut self) {
-        if let Some(item) = self.selected_item() {
-            self.open_url(&item.url);
+        match self.selected_item() {
+            Some(item) if item.task_uuid().is_some() => self
+                .state
+                .notify("Taskwarrior tasks have no web page", true),
+            Some(item) => self.open_url(&item.url),
+            None => {}
         }
     }
 
@@ -600,14 +633,14 @@ impl App {
                     Ok(text) => self.state.notify(text, false),
                     Err(e) => self.state.notify(format!("{e:#}"), true),
                 }
-                match refetch.and_then(|name| self.forges.iter().position(|f| f.name() == name)) {
-                    Some(i) => self.refetch(i),
-                    // Not a forge write, so it was a tracker write.
-                    None => {
-                        self.refresh_tracking();
-                        self.load_day();
-                    }
+                // A tracker write changes Taskwarrior, which is a source too; a forge write
+                // can stop the clock (`task done` on the active task), so both refresh both.
+                let name = refetch.as_deref().unwrap_or(forge::taskwarrior::NAME);
+                if let Some(i) = self.forges.iter().position(|f| f.name() == name) {
+                    self.refetch(i);
                 }
+                self.refresh_tracking();
+                self.load_day();
             }
         }
     }

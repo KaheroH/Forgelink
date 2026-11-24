@@ -26,6 +26,10 @@ impl Default for PriorityMap {
                 ("Priority::High", 3),
                 ("Priority::Medium", 2),
                 ("Priority::Low", 1),
+                // Taskwarrior's own priorities, as plain tasks carry them.
+                ("priority:H", 3),
+                ("priority:M", 2),
+                ("priority:L", 1),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
@@ -37,7 +41,7 @@ impl Default for PriorityMap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Priority {
     pub rank: i64,
-    /// The part worth showing: `High` for `Priority::High`.
+    /// The part worth showing: `High` for `Priority::High`, `H` for `priority:H`.
     pub label: String,
 }
 
@@ -48,7 +52,7 @@ impl PriorityMap {
             .iter()
             .filter_map(|label| {
                 let (_, &rank) = self.0.iter().find(|(k, _)| k.eq_ignore_ascii_case(label))?;
-                let short = label.rsplit("::").next().unwrap_or(label);
+                let short = label.rsplit(':').next().unwrap_or(label);
                 Some(Priority {
                     rank,
                     label: short.to_string(),
@@ -158,7 +162,29 @@ impl SortKey for ItemSort {
     }
 }
 
-pub fn compare_rows(a: &Row, b: &Row, sort: Sort<ItemSort>) -> Ordering {
+/// Group order when sorting by type: what someone is waiting on first, my own tasks last.
+fn type_rank(row: &Row) -> u8 {
+    use crate::model::ItemKind;
+    if row.item.todo.is_some() {
+        return 0;
+    }
+    match row.item.kind {
+        ItemKind::MergeRequest => 1,
+        ItemKind::Issue => 2,
+        ItemKind::Task => 3,
+        ItemKind::Other => 4,
+    }
+}
+
+/// `by_type` groups first (TODOs, MRs, issues, tasks) and sorts within each group; it composes
+/// with any `sort` rather than being one of them.
+pub fn compare_rows(a: &Row, b: &Row, sort: Sort<ItemSort>, by_type: bool) -> Ordering {
+    if by_type {
+        let group = type_rank(a).cmp(&type_rank(b));
+        if group != Ordering::Equal {
+            return group;
+        }
+    }
     for (key, reversed) in sort.chain() {
         // Each arm states the key's natural direction; `reversed` flips it.
         let ord = match key {
@@ -273,7 +299,7 @@ mod tests {
     }
 
     fn order(rows: &mut [Row], sort: Sort<ItemSort>) -> Vec<String> {
-        rows.sort_by(|a, b| compare_rows(a, b, sort));
+        rows.sort_by(|a, b| compare_rows(a, b, sort, false));
         rows.iter().map(|r| r.item.url.clone()).collect()
     }
 
@@ -308,6 +334,23 @@ mod tests {
             order(&mut rows, Sort::new(ItemSort::Priority)),
             ["soon", "late"]
         );
+    }
+
+    #[test]
+    fn grouping_by_type_keeps_the_sort_inside_each_group() {
+        use crate::model::ItemKind;
+        let mut task = row("task-high", &["priority:H"], None);
+        task.item.kind = ItemKind::Task;
+        let mut rows = [
+            task,
+            row("mr-low", &["Priority::Low"], None),
+            row("mr-high", &["Priority::High"], None),
+        ];
+        let sort = Sort::new(ItemSort::Priority);
+        rows.sort_by(|a, b| compare_rows(a, b, sort, true));
+        let urls: Vec<_> = rows.iter().map(|r| r.item.url.as_str()).collect();
+        assert_eq!(urls, ["mr-high", "mr-low", "task-high"]);
+        assert_eq!(order(&mut rows, sort), ["mr-high", "task-high", "mr-low"]);
     }
 
     #[test]

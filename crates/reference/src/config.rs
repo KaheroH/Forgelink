@@ -40,6 +40,10 @@ sort = { items = "urgency", epics = "yours" }
 "Priority::High" = 3
 "Priority::Medium" = 2
 "Priority::Low" = 1
+# Plain Taskwarrior tasks carry their priority as `priority:H/M/L`.
+"priority:H" = 3
+"priority:M" = 2
+"priority:L" = 1
 
 # One block per forge. `kind` picks the implementation (gitlab, github). `host` is a hostname
 # or a full base URL; GitHub defaults to github.com.

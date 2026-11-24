@@ -46,6 +46,8 @@ One Rust lesson from writing this: `tokio::try_join!(self.get(&format!(â€¦)), â€
 
 ## Extending
 
+`forge/taskwarrior.rs` shows how far "forge" stretches: plain Taskwarrior tasks come in through the same trait, so refreshing, routing `d` and `c`, and the Forges pane needed no changes.
+
 Adding a forge takes a struct implementing `Forge` in `forge/`, one match arm in `forge::build`, and a `[[forge]]` block with the new `kind`. `comments` has a default that returns nothing, so a new forge can start with just `fetch` and `perform`.
 
 Comments are the one thing fetched lazily. `App::load_comments` waits until the selection has rested for 300 ms, fetches for that item only, and keeps the result until the item's `updated_at` changes. That's the pattern to copy for anything else that's too expensive to fetch per row on every refresh.

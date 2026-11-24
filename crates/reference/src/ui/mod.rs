@@ -46,6 +46,7 @@ pub enum Command {
     Refresh,
     Select(isize),
     SortItems(Sort<ItemSort>),
+    ToggleByType,
     ToggleTracking,
     StopTracking,
     Annotate,
@@ -117,9 +118,10 @@ const KEYS: &[(&str, &str)] = &[
     ("c", "comment (opens $EDITOR)"),
     ("A / U", "approve / unapprove MR"),
     ("M", "merge MR"),
-    ("d", "mark TODO done"),
+    ("d", "mark TODO done / task done"),
     ("< / >", "tables: sort by the previous / next key"),
     ("I", "tables: invert the sort"),
+    ("T", "items: group by type (TODOs, MRs, issues, tasks)"),
     ("H", "tables: show or hide column headers"),
     ("/", "filter items"),
     ("Esc", "clear the filter and epic narrowing"),
@@ -336,6 +338,7 @@ impl Ui {
             }
             Command::Select(delta) => app.state.move_selection(delta),
             Command::SortItems(sort) => app.state.set_items_sort(sort),
+            Command::ToggleByType => app.state.toggle_by_type(),
             Command::ToggleTracking => app.toggle_tracking(),
             Command::StopTracking => app.stop_tracking(),
             Command::Annotate if app.state.selected_row().is_some() => {

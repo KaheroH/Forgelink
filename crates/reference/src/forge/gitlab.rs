@@ -450,7 +450,7 @@ impl Forge for GitLab {
         let kind = match item.kind {
             ItemKind::Issue => "issues",
             ItemKind::MergeRequest => "merge_requests",
-            ItemKind::Other => "",
+            ItemKind::Other | ItemKind::Task => "",
         };
         let base = format!(
             "/projects/{}/{kind}/{}",
@@ -572,7 +572,7 @@ impl Forge for GitLab {
         let kind = match item.kind {
             ItemKind::Issue => "issues",
             ItemKind::MergeRequest => "merge_requests",
-            ItemKind::Other => return Ok(vec![]),
+            ItemKind::Other | ItemKind::Task => return Ok(vec![]),
         };
         if item.remote.project.is_empty() {
             return Ok(vec![]);

@@ -82,6 +82,8 @@ uda.forgeurl.label=Forge URL
 
 With the `on-modify.timewarrior` hook installed (it is, in `~/.task/hooks`), `task start` already starts a Timewarrior interval, so forgelink only drives Taskwarrior. Without it, forgelink runs `timew start`/`stop` itself. `time = "auto"` picks between the two.
 
+Plain tasks show up in the list as well, marked `TSK`: every pending or waiting task forgelink didn't create. They work like any item, so `s` tracks one and `a` annotates it. `c` also annotates, through `$EDITOR`, and `d` runs `task done` (stopping the clock first if it's the tracked task). Their annotations appear as comments in the detail pane. Their next step comes from the due date, and `priority:H/M/L` ranks like the `Priority::` labels. Under the hood Taskwarrior is just another `Forge` (`forge/taskwarrior.rs`), which is why none of the UI needed to know about it.
+
 Annotations (`a`) go on the task and, if it is the item being tracked, on the running interval too. The Log view combines both for any day: intervals, totals per item and the notes written that day.
 
 ## Priority and sorting
@@ -100,6 +102,7 @@ o Enter  open in browser                           c     comment in $EDITOR
 A / M    approve / merge (asks first)              d     mark TODO done
 /        filter                                    r     refresh
 < / >    sort by previous / next key               I     invert the sort
+T        group by type (TODOs, MRs, issues, tasks), keeping the sort within groups
 H        show/hide column headers                  Esc   clear filter and epic
 W        show items whose start date is ahead
 Enter    (epics) narrow items to the epic

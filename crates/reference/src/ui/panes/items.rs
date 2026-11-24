@@ -38,7 +38,8 @@ impl Pane for Items {
             n if state.show_waiting => title.push_str(&format!(" · {n} waiting shown")),
             n => title.push_str(&format!(" · {n} waiting, W shows")),
         }
-        title.push_str(&format!(" · {}", state.items_sort.describe()));
+        let by_type = if state.by_type { "by type, then " } else { "" };
+        title.push_str(&format!(" · {by_type}{}", state.items_sort.describe()));
         title
     }
 
@@ -150,6 +151,9 @@ impl Pane for Items {
     }
 
     fn handle_key(&mut self, key: KeyEvent, state: &AppState) -> Option<Command> {
+        if key.code == KeyCode::Char('T') {
+            return Some(Command::ToggleByType);
+        }
         if let Some(k) = table_key(key) {
             return Some(match k.apply(state.items_sort) {
                 Some(sort) => Command::SortItems(sort),
@@ -176,7 +180,8 @@ impl Pane for Items {
             ("a", "note"),
             ("o", "open"),
             ("c", "comment"),
-            ("d", "clear todo"),
+            ("d", "done"),
+            ("T", "by type"),
             TABLE_HINTS[0],
             TABLE_HINTS[1],
         ]

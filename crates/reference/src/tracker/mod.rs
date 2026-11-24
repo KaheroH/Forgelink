@@ -17,7 +17,8 @@ use timewarrior::{Interval, parse_stamp};
 #[derive(Debug, Clone)]
 pub struct Active {
     pub description: String,
-    /// Set when the active task is one of ours, so the UI can highlight the item.
+    /// The key of the item it belongs to – its forge URL, or `task:<uuid>` for a plain task – so
+    /// the UI can highlight it. Always set; an `Option` only because old tasks may lack a uuid.
     pub url: Option<String>,
     pub since: DateTime<Local>,
 }
@@ -82,7 +83,9 @@ impl Tracker {
         let active = self.tw.active().await?.into_iter().next().and_then(|t| {
             Some(Active {
                 since: parse_stamp(t.start.as_deref()?).ok()?,
-                url: t.forgeurl,
+                url: t
+                    .forgeurl
+                    .or_else(|| Some(format!("{}{}", crate::model::TASK_URL, t.uuid))),
                 description: t.description,
             })
         });
@@ -137,10 +140,9 @@ impl Tracker {
     /// Start tracking `item`, or stop if it is what's already being tracked.
     pub async fn toggle(&self, item: &WorkItem) -> Result<String> {
         let active = self.tw.active().await?;
-        if active
-            .iter()
-            .any(|t| t.forgeurl.as_deref() == Some(item.url.as_str()))
-        {
+        if active.iter().any(|t| {
+            t.forgeurl.as_deref() == Some(item.url.as_str()) || item.task_uuid() == Some(t.uuid)
+        }) {
             self.stop().await?;
             return Ok(format!("Stopped tracking {}", item.reference));
         }

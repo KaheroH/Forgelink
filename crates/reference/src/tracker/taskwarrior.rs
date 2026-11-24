@@ -21,6 +21,9 @@ const OVERRIDES: &[&str] = &[
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub uuid: Uuid,
+    /// The short working-set id; changes as tasks are completed, so never stored.
+    #[serde(default, skip_serializing)]
+    pub id: Option<u64>,
     pub description: String,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,6 +33,10 @@ pub struct Task {
     /// Taskwarrior's compact UTC format, `20261124T153000Z`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub modified: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,11 +143,27 @@ impl Taskwarrior {
     }
 
     pub async fn find(&self, item: &WorkItem) -> Result<Option<Task>> {
+        // A plain task is its own task; only forge items are looked up by their URL.
+        if let Some(uuid) = item.task_uuid() {
+            return Ok(self.export(&[&uuid.to_string()]).await?.into_iter().next());
+        }
         Ok(self
             .open()
             .await?
             .into_iter()
             .find(|t| t.forgeurl.as_deref() == Some(item.url.as_str())))
+    }
+
+    /// Pending and waiting tasks that forgelink didn't create: the rest of my to-do list.
+    pub async fn plain(&self) -> Result<Vec<Task>> {
+        let filter: Vec<&str> = std::iter::once("forgeurl:")
+            .chain(OPEN.iter().copied())
+            .collect();
+        self.export(&filter).await
+    }
+
+    pub async fn done(&self, uuid: Uuid) -> Result<()> {
+        self.run(&[&uuid.to_string(), "done"], None).await.map(drop)
     }
 
     /// Our pending and waiting tasks.
@@ -165,6 +188,9 @@ impl Taskwarrior {
         if let Some(task) = self.find(item).await? {
             return Ok(task);
         }
+        if item.task_uuid().is_some() {
+            bail!("{} is no longer in Taskwarrior", item.reference);
+        }
         // `task import` instead of `task add`: a title containing `project:x` or `+tag` would
         // otherwise be parsed as attributes.
         let task = Task {
@@ -174,6 +200,9 @@ impl Taskwarrior {
             project: Some(item.repo_name().to_string()),
             tags: vec![self.tag.clone(), item.kind.tag().to_string()],
             start: None,
+            id: None,
+            priority: None,
+            modified: None,
             due: due_stamp(item),
             wait: wait_stamp(item, Local::now().date_naive()),
             annotations: vec![],
@@ -235,6 +264,9 @@ mod tests {
             project: None,
             tags: vec![],
             start: None,
+            id: None,
+            priority: None,
+            modified: None,
             due: None,
             wait: None,
             annotations: vec![],

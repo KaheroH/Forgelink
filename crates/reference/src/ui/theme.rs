@@ -18,6 +18,7 @@ pub fn kind(kind: ItemKind) -> Style {
         ItemKind::MergeRequest => Style::new().fg(Color::Magenta),
         ItemKind::Issue => Style::new().fg(Color::Cyan),
         ItemKind::Other => DIM,
+        ItemKind::Task => Style::new().fg(Color::Green),
     }
 }
 
