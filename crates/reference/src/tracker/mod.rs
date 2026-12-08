@@ -1,5 +1,10 @@
 //! Time tracking: Taskwarrior holds what I worked on, Timewarrior holds when.
 //!
+//! Timewarrior is the source of truth for time. What's running is its open interval and
+//! today's totals are its intervals, so editing them with `timew` (move, retag, delete, track)
+//! is what the TUI shows. An interval belongs to an item when it carries the item's
+//! `timew_tag`, which forgelink adds whenever it starts one.
+//!
 //! With the `on-modify.timewarrior` hook installed, `task start`/`task stop` already drive
 //! Timewarrior, so `Hook` mode only talks to Taskwarrior. `Direct` mode does both by hand.
 
@@ -7,35 +12,43 @@ pub mod taskwarrior;
 pub mod timewarrior;
 
 use anyhow::Result;
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{Local, NaiveDate};
+use tracing::{debug, info, instrument};
 
 use crate::config::{TaskConfig, TimeMode};
-use crate::model::WorkItem;
+use crate::model::{ItemKind, TASK_URL, WorkItem};
 use taskwarrior::Taskwarrior;
 use timewarrior::{Interval, parse_stamp};
 
-#[derive(Debug, Clone)]
-pub struct Active {
-    pub description: String,
-    /// The key of the item it belongs to – its forge URL, or `task:<uuid>` for a plain task – so
-    /// the UI can highlight it. Always set; an `Option` only because old tasks may lack a uuid.
-    pub url: Option<String>,
-    pub since: DateTime<Local>,
+/// Whether `interval` was time spent on `item`. Either it carries the item's tag, or it is
+/// from before forgelink added one and its description tag starts with the item's reference.
+pub fn belongs_to(interval: &Interval, item: &WorkItem) -> bool {
+    let tag = item.timew_tag();
+    interval.tags.iter().any(|t| {
+        t == tag
+            || (item.kind != ItemKind::Task
+                && t.strip_prefix(tag)
+                    .is_some_and(|rest| rest.starts_with(' ')))
+    })
 }
 
 /// Cheap, frequently refreshed state for the footer and detail pane.
 #[derive(Debug, Clone, Default)]
 pub struct Status {
-    pub active: Option<Active>,
+    /// The open Timewarrior interval, whether forgelink started it or not.
+    pub running: Option<Interval>,
+    /// Key of Taskwarrior's active task. Used to tell which item `running` belongs to only when
+    /// none of its tags name one.
+    pub active_task: Option<String>,
     pub today: Vec<Interval>,
 }
 
 impl Status {
-    /// Time tracked today against a task description, which is one of the interval's tags.
-    pub fn today_for(&self, description: &str) -> chrono::Duration {
+    /// Time tracked on `item` today.
+    pub fn today_for(&self, item: &WorkItem) -> chrono::Duration {
         self.today
             .iter()
-            .filter(|i| i.tags.iter().any(|t| t == description))
+            .filter(|i| belongs_to(i, item))
             .map(Interval::duration)
             .sum()
     }
@@ -43,7 +56,7 @@ impl Status {
 
 #[derive(Debug, Clone)]
 pub struct Note {
-    pub at: DateTime<Local>,
+    pub at: chrono::DateTime<Local>,
     pub task: String,
     pub text: String,
 }
@@ -61,16 +74,28 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    #[instrument(skip_all)]
     pub async fn new(cfg: &TaskConfig) -> Self {
-        let tw = Taskwarrior {
-            tag: cfg.tag.clone(),
-        };
+        let tw = Taskwarrior::new(&cfg.tag);
         let mode = match cfg.time {
             TimeMode::Auto => match tw.hooks_dir().await {
-                Ok(dir) if dir.join("on-modify.timewarrior").exists() => TimeMode::Hook,
-                _ => TimeMode::Direct,
+                Ok(dir) if dir.join("on-modify.timewarrior").exists() => {
+                    info!(hooks = %dir.display(), "chose hook mode because on-modify.timewarrior is installed");
+                    TimeMode::Hook
+                }
+                Ok(dir) => {
+                    info!(hooks = %dir.display(), "chose direct mode because on-modify.timewarrior is missing");
+                    TimeMode::Direct
+                }
+                Err(e) => {
+                    info!(error = %format!("{e:#}"), "chose direct mode because the hooks directory is unknown");
+                    TimeMode::Direct
+                }
             },
-            mode => mode,
+            mode => {
+                info!(?mode, "time mode set in config");
+                mode
+            }
         };
         Tracker { tw, mode }
     }
@@ -79,26 +104,34 @@ impl Tracker {
         self.mode
     }
 
+    #[instrument(skip(self), err)]
     pub async fn status(&self) -> Result<Status> {
-        let active = self.tw.active().await?.into_iter().next().and_then(|t| {
-            Some(Active {
-                since: parse_stamp(t.start.as_deref()?).ok()?,
-                url: t
-                    .forgeurl
-                    .or_else(|| Some(format!("{}{}", crate::model::TASK_URL, t.uuid))),
-                description: t.description,
-            })
+        let (running, active, today) = tokio::try_join!(
+            timewarrior::active(),
+            self.tw.active(),
+            timewarrior::day(Local::now().date_naive()),
+        )?;
+        let active_task = active.into_iter().next().map(|t| {
+            t.forgeurl
+                .unwrap_or_else(|| format!("{TASK_URL}{}", t.uuid))
         });
-        let today = timewarrior::day(Local::now().date_naive()).await?;
-        Ok(Status { active, today })
+        debug!(
+            running = running.as_ref().map(Interval::title),
+            active_task = active_task.as_deref(),
+            intervals_today = today.len(),
+            "read tracking status"
+        );
+        Ok(Status {
+            running,
+            active_task,
+            today,
+        })
     }
 
+    #[instrument(skip(self), err)]
     pub async fn day_log(&self, date: NaiveDate) -> Result<DayLog> {
-        let intervals = timewarrior::day(date).await?;
-        let mut notes: Vec<Note> = self
-            .tw
-            .ours()
-            .await?
+        let (intervals, ours) = tokio::try_join!(timewarrior::day(date), self.tw.ours())?;
+        let mut notes: Vec<Note> = ours
             .into_iter()
             .flat_map(|task| {
                 task.annotations.into_iter().filter_map(move |a| {
@@ -112,12 +145,18 @@ impl Tracker {
             })
             .collect();
         notes.sort_by_key(|n| n.at);
+        debug!(
+            intervals = intervals.len(),
+            notes = notes.len(),
+            "read day log"
+        );
         Ok(DayLog { intervals, notes })
     }
 
     /// Copy start and due dates from the forge onto tasks that already exist. Tasks are still
     /// only created on demand; this keeps the ones that were in step when dates change.
     /// Returns how many tasks changed.
+    #[instrument(skip_all, fields(items = items.len()), ret, err)]
     pub async fn sync_dates(&self, items: &[WorkItem]) -> Result<usize> {
         let today = Local::now().date_naive();
         let mut changed = 0;
@@ -130,6 +169,7 @@ impl Tracker {
             };
             let changes = taskwarrior::date_changes(&task, item, today);
             if !changes.is_empty() {
+                info!(item = %item.reference, ?changes, "copying forge dates onto task");
                 self.tw.modify(task.uuid, &changes).await?;
                 changed += 1;
             }
@@ -137,52 +177,117 @@ impl Tracker {
         Ok(changed)
     }
 
-    /// Start tracking `item`, or stop if it is what's already being tracked.
-    pub async fn toggle(&self, item: &WorkItem) -> Result<String> {
-        let active = self.tw.active().await?;
-        if active.iter().any(|t| {
-            t.forgeurl.as_deref() == Some(item.url.as_str()) || item.task_uuid() == Some(t.uuid)
-        }) {
+    /// Start tracking `item`, or stop if `tracked` says it's what's already running.
+    #[instrument(skip(self, item), fields(item = %item.reference), err)]
+    pub async fn toggle(&self, item: &WorkItem, tracked: bool) -> Result<String> {
+        if tracked {
+            info!("stopping because the item is what's running");
             self.stop().await?;
             return Ok(format!("Stopped tracking {}", item.reference));
         }
         let task = self.tw.find_or_create(item).await?;
         // Timewarrior tracks one thing at a time; keep Taskwarrior's idea of "active" in step.
-        for other in active {
+        for other in self.tw.active().await? {
+            debug!(task = %other.description, "stopping the previously active task");
             self.tw.stop(other.uuid).await?;
         }
         self.tw.start(task.uuid).await?;
+        let tag = item.timew_tag();
         if self.mode == TimeMode::Direct {
-            let mut tags = vec![task.description.clone()];
+            let mut tags = vec![task.description.clone(), tag.to_string()];
             tags.extend(task.project.clone());
             tags.extend(task.tags.clone());
             timewarrior::start(&tags).await?;
         }
+        // The hook tags intervals with the description, project and tags. The item's own tag is
+        // what keeps the time counted when the title changes, so make sure it's there too.
+        match timewarrior::active().await? {
+            Some(running) if !running.has_tag(tag) => {
+                debug!(tag, "adding the item's tag to the running interval");
+                timewarrior::tag_active(&[tag]).await?;
+            }
+            Some(_) => {}
+            None => info!("no interval is running after task start; is the hook disabled?"),
+        }
         Ok(format!("Tracking {}", item.reference))
     }
 
+    /// Stop the clock, whichever way it was started.
+    #[instrument(skip(self), err)]
     pub async fn stop(&self) -> Result<String> {
         let active = self.tw.active().await?;
         for task in &active {
             self.tw.stop(task.uuid).await?;
         }
-        if self.mode == TimeMode::Direct {
-            // Fails when nothing is running, which is fine.
-            let _ = timewarrior::stop().await;
+        // In hook mode `task stop` has closed the interval already; one started with `timew`
+        // directly, or in direct mode, is still open.
+        let running = timewarrior::active().await?;
+        if let Some(interval) = &running {
+            debug!(
+                interval = interval.title(),
+                "closing the interval task stop left open"
+            );
+            timewarrior::stop().await?;
         }
-        Ok(match active.first() {
-            Some(t) => format!("Stopped {}", t.description),
-            None => "Nothing was being tracked".into(),
+        Ok(match (active.first(), running) {
+            (Some(t), _) => format!("Stopped {}", t.description),
+            (None, Some(i)) => format!("Stopped {}", i.title()),
+            (None, None) => "Nothing was being tracked".into(),
         })
     }
 
     /// Note what I did: always on the task, and on the running interval if it's this item.
-    pub async fn annotate(&self, item: &WorkItem, text: &str) -> Result<String> {
+    #[instrument(skip(self, item, text), fields(item = %item.reference, chars = text.len()), err)]
+    pub async fn annotate(&self, item: &WorkItem, text: &str, tracked: bool) -> Result<String> {
         let task = self.tw.find_or_create(item).await?;
         self.tw.annotate(task.uuid, text).await?;
-        if task.start.is_some() || self.tw.active().await?.iter().any(|t| t.uuid == task.uuid) {
+        if tracked {
             timewarrior::annotate_active(text).await?;
         }
         Ok(format!("Noted on {}", item.reference))
+    }
+
+    /// Resolve a Taskwarrior date expression (`fri`, `eow`, `2026-12-15`) to a day.
+    pub async fn date(&self, expr: &str) -> Result<NaiveDate> {
+        self.tw.calc_date(expr).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::sample;
+
+    fn interval(tags: &[&str]) -> Interval {
+        Interval {
+            start: Local::now() - chrono::Duration::minutes(30),
+            end: Some(Local::now()),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            annotation: None,
+        }
+    }
+
+    #[test]
+    fn intervals_match_by_reference_even_after_a_title_change() {
+        let mut item = sample("u");
+        item.reference = "infra!412".into();
+        item.title = "Renamed on the forge".into();
+        assert!(belongs_to(&interval(&["forgelink", "infra!412"]), &item));
+        assert!(
+            belongs_to(&interval(&["infra!412 Fix ingress"]), &item),
+            "an old interval, tagged only with the description it had then"
+        );
+        assert!(!belongs_to(&interval(&["infra!4123 Other"]), &item));
+        assert!(!belongs_to(&interval(&["infra!41"]), &item));
+    }
+
+    #[test]
+    fn plain_tasks_match_by_description() {
+        let mut item = sample("task:0b0e6a59-61d4-4d4a-9a3c-1f2b7c0e9d11");
+        item.kind = ItemKind::Task;
+        item.reference = "task 4".into();
+        item.title = "Renew passport".into();
+        assert!(belongs_to(&interval(&["Renew passport"]), &item));
+        assert!(!belongs_to(&interval(&["task 4"]), &item));
     }
 }

@@ -8,7 +8,7 @@ use ratatui::{
 };
 
 use super::{Pane, TABLE_HINTS, ago, header, table_key};
-use crate::app::AppState;
+use crate::app::{AppState, Deferred};
 use crate::sort::ItemSort;
 use crate::ui::{Command, theme};
 
@@ -33,10 +33,25 @@ impl Pane for Items {
                 .map_or(url.as_str(), |e| &e.reference);
             title.push_str(&format!(" in {epic}"));
         }
-        match state.waiting() {
-            0 => {}
-            n if state.show_waiting => title.push_str(&format!(" · {n} waiting shown")),
-            n => title.push_str(&format!(" · {n} waiting, W shows")),
+        let deferred = match state.deferred_counts() {
+            (0, 0) => None,
+            (w, 0) => Some(format!("{w} waiting")),
+            (0, r) => Some(format!("{r} reviewed")),
+            (w, r) => Some(format!("{w} waiting, {r} reviewed")),
+        };
+        match deferred {
+            None => {}
+            Some(d) if state.show_deferred => title.push_str(&format!(" · {d} shown")),
+            Some(d) => title.push_str(&format!(" · {d}, W shows")),
+        }
+        let hidden: Vec<&str> = state
+            .saved
+            .hidden_forges
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if !hidden.is_empty() {
+            title.push_str(&format!(" · {} hidden", hidden.join(", ")));
         }
         let by_type = if state.by_type { "by type, then " } else { "" };
         title.push_str(&format!(" · {by_type}{}", state.items_sort.describe()));
@@ -101,10 +116,12 @@ impl Pane for Items {
                 Span::styled("⏱", theme::TRACKING)
             } else if item.todo.is_some() {
                 Span::styled("●", theme::TODO)
-            } else if item.is_waiting(today) {
-                Span::styled("◌", theme::DIM)
             } else {
-                Span::raw(" ")
+                match state.deferred(item, today) {
+                    Some(Deferred::Waiting) => Span::styled("◌", theme::DIM),
+                    Some(Deferred::Reviewed(_)) => Span::styled("✓", theme::DIM),
+                    None => Span::raw(" "),
+                }
             };
             let mut cells = vec![
                 Cell::from(marker),
@@ -181,6 +198,7 @@ impl Pane for Items {
             ("o", "open"),
             ("c", "comment"),
             ("d", "done"),
+            ("R", "reviewed"),
             ("T", "by type"),
             TABLE_HINTS[0],
             TABLE_HINTS[1],

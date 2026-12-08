@@ -1,41 +1,43 @@
 //! The terminal UI: views (tabs) of panes, modal popups, and the key → `Command` → effect loop.
 //!
-//! Keys flow through four layers, first match wins:
+//! Keys flow through five layers, first match wins:
 //!   1. an open modal (input box, confirmation, pane picker, help)
 //!   2. a pending Ctrl-w window command
-//!   3. the focused pane's own keys (`Pane::handle_key`)
-//!   4. the global bindings in `global_key`
+//!   3. a digit, which builds up a count for the next key
+//!   4. the focused pane's own keys (`Pane::handle_key`)
+//!   5. the global bindings in `keys::global_key`
 //!
-//! Every layer produces a `Command`, and `execute` is the one place commands take effect.
+//! Every layer produces a `Command`, and `execute` is the one place commands take effect. Each
+//! command runs under a fresh trace ID, so the log shows everything one key set off.
 
+mod editor;
+mod keys;
 pub mod layout;
+mod modal;
 mod panes;
 mod theme;
 mod view;
 
-use std::io::Write;
 use std::time::Duration;
 
 use anyhow::Result;
 use ratatui::{
     DefaultTerminal, Frame,
-    crossterm::{
-        event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-        execute,
-        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
-    },
+    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     layout::{Alignment, Constraint, Layout, Rect},
-    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Tabs, Wrap},
+    widgets::{Block, Tabs},
 };
+use tracing::{debug, info_span};
 
 use crate::app::{App, AppState};
 use crate::config::ViewSpec;
 use crate::forge::ForgeAction;
 use crate::sort::{ItemSort, Sort};
+use crate::trace;
 use layout::{LayoutSpec, SplitDir};
-use panes::{REGISTRY, hm};
+use modal::{InputPurpose, Modal};
+use panes::hm;
 use view::View;
 
 #[derive(Debug, Clone)]
@@ -51,6 +53,11 @@ pub enum Command {
     StopTracking,
     Annotate,
     Note(String),
+    /// Hide the selected item for this many days, tomorrow by default, or unhide it.
+    Review(Option<u32>),
+    /// Ask for the date to hide the selected item until.
+    ReviewPrompt,
+    ReviewUntil(String),
     Open,
     OpenUrl(String),
     Comment,
@@ -63,7 +70,9 @@ pub enum Command {
     /// Narrow the items list to one epic, or stop narrowing.
     FilterEpic(Option<String>),
     ClearFilters,
-    ToggleWaiting,
+    ToggleDeferred,
+    /// Hide or show one forge's items, by its config name.
+    ToggleForge(String),
     Help,
     ShiftDay(i64),
     FocusNext,
@@ -84,63 +93,13 @@ pub enum Placement {
     NewView,
 }
 
-enum Modal {
-    Input {
-        purpose: InputPurpose,
-        buffer: String,
-    },
-    Confirm {
-        prompt: String,
-        action: ForgeAction,
-    },
-    Picker {
-        placement: Placement,
-        index: usize,
-    },
-    Help,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum InputPurpose {
-    Annotate,
-    Filter,
-}
-
-/// Shown by `?`. Keep in step with `global_key` and the Ctrl-w handler.
-const KEYS: &[(&str, &str)] = &[
-    ("j/k ↑/↓ g/G", "move / scroll"),
-    ("Tab / S-Tab", "focus next / previous pane"),
-    ("1-9  [ ]", "go to view / previous, next view"),
-    ("s", "start or stop tracking the item"),
-    ("S", "stop whatever is being tracked"),
-    ("a", "annotate: note what you did"),
-    ("o  Enter", "open in browser"),
-    ("c", "comment (opens $EDITOR)"),
-    ("A / U", "approve / unapprove MR"),
-    ("M", "merge MR"),
-    ("d", "mark TODO done / task done"),
-    ("< / >", "tables: sort by the previous / next key"),
-    ("I", "tables: invert the sort"),
-    ("T", "items: group by type (TODOs, MRs, issues, tasks)"),
-    ("H", "tables: show or hide column headers"),
-    ("/", "filter items"),
-    ("Esc", "clear the filter and epic narrowing"),
-    ("W", "show or hide items whose start date is ahead"),
-    ("Enter", "epics: narrow items to the epic"),
-    ("r", "refresh everything"),
-    ("h/l t", "log: previous/next day, today"),
-    ("^w v / ^w s", "split pane side by side / stacked"),
-    ("^w c", "close pane"),
-    ("^w n / ^w x", "new view / close view"),
-    ("^w w", "focus next pane"),
-    ("q  ^c", "quit"),
-];
-
 struct Ui {
     views: Vec<View>,
     current: usize,
     modal: Option<Modal>,
     ctrl_w: bool,
+    /// Digits typed so far, waiting for the key they count.
+    count: Option<u32>,
     quit: bool,
 }
 
@@ -187,6 +146,7 @@ pub fn run(app: &mut App, specs: &[ViewSpec]) -> Result<()> {
         current: 0,
         modal: None,
         ctrl_w: false,
+        count: None,
         quit: false,
     };
     let mut terminal = ratatui::init();
@@ -209,6 +169,10 @@ impl Ui {
                 && key.kind == KeyEventKind::Press
                 && let Some(cmd) = self.on_key(key, &mut app.state)
             {
+                let id = trace::new_id();
+                let _trace = trace::enter(&id);
+                let _span = info_span!("command", trace_id = %id, command = ?cmd).entered();
+                debug!(key = ?key.code, modifiers = ?key.modifiers, "executing");
                 self.execute(cmd, app, terminal)?;
             }
         }
@@ -221,7 +185,9 @@ impl Ui {
 
     fn on_key(&mut self, key: KeyEvent, state: &mut AppState) -> Option<Command> {
         if let Some(modal) = self.modal.take() {
-            return self.modal_key(modal, key, state);
+            let (modal, cmd) = modal.handle(key, state);
+            self.modal = modal;
+            return cmd;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') {
@@ -243,74 +209,22 @@ impl Ui {
             self.ctrl_w = true;
             return None;
         }
-        if let Some(cmd) = self.view().focused().handle_key(key, state) {
-            return Some(cmd);
+        if let Some(digit) = keys::count_digit(key) {
+            self.count = Some(
+                self.count
+                    .unwrap_or(0)
+                    .saturating_mul(10)
+                    .saturating_add(digit),
+            );
+            return None;
         }
-        global_key(key)
-    }
-
-    fn modal_key(&mut self, modal: Modal, key: KeyEvent, state: &mut AppState) -> Option<Command> {
-        match modal {
-            Modal::Help => None,
-            Modal::Confirm { action, .. } => {
-                matches!(key.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter)
-                    .then_some(Command::Perform(action))
-            }
-            Modal::Picker {
-                placement,
-                mut index,
-            } => match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
-                    index = (index + 1) % REGISTRY.len();
-                    self.modal = Some(Modal::Picker { placement, index });
-                    None
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    index = (index + REGISTRY.len() - 1) % REGISTRY.len();
-                    self.modal = Some(Modal::Picker { placement, index });
-                    None
-                }
-                KeyCode::Enter => Some(Command::Place(placement, REGISTRY[index].name)),
-                KeyCode::Esc | KeyCode::Char('q') => None,
-                _ => {
-                    self.modal = Some(Modal::Picker { placement, index });
-                    None
-                }
-            },
-            Modal::Input {
-                purpose,
-                mut buffer,
-            } => {
-                match key.code {
-                    KeyCode::Esc => {
-                        if purpose == InputPurpose::Filter {
-                            state.set_filter(String::new());
-                        }
-                        return None;
-                    }
-                    KeyCode::Enter => {
-                        return match purpose {
-                            InputPurpose::Annotate if !buffer.trim().is_empty() => {
-                                Some(Command::Note(buffer.trim().to_string()))
-                            }
-                            _ => None,
-                        };
-                    }
-                    KeyCode::Backspace => drop(buffer.pop()),
-                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        buffer.clear()
-                    }
-                    KeyCode::Char(c) => buffer.push(c),
-                    _ => {}
-                }
-                if purpose == InputPurpose::Filter {
-                    // Filter as you type.
-                    state.set_filter(buffer.clone());
-                }
-                self.modal = Some(Modal::Input { purpose, buffer });
-                None
-            }
-        }
+        let count = self.count.take();
+        let cmd = self
+            .view()
+            .focused()
+            .handle_key(key, state)
+            .or_else(|| keys::global_key(key))?;
+        Some(keys::with_count(cmd, count))
     }
 
     fn confirm(&mut self, state: &AppState, verb: &str, action: ForgeAction) {
@@ -319,6 +233,14 @@ impl Ui {
                 prompt: format!("{verb} {}?", row.item.reference),
                 action,
             });
+        }
+    }
+
+    /// Open an input box about the selected item, or say there is none.
+    fn ask_about_selected(&mut self, state: &mut AppState, purpose: InputPurpose) {
+        match state.selected_row() {
+            Some(_) => self.modal = Some(Modal::input(purpose, String::new())),
+            None => state.notify("Nothing selected", true),
         }
     }
 
@@ -341,14 +263,13 @@ impl Ui {
             Command::ToggleByType => app.state.toggle_by_type(),
             Command::ToggleTracking => app.toggle_tracking(),
             Command::StopTracking => app.stop_tracking(),
-            Command::Annotate if app.state.selected_row().is_some() => {
-                self.modal = Some(Modal::Input {
-                    purpose: InputPurpose::Annotate,
-                    buffer: String::new(),
-                })
-            }
-            Command::Annotate => app.state.notify("Nothing selected", true),
+            Command::Annotate => self.ask_about_selected(&mut app.state, InputPurpose::Annotate),
             Command::Note(text) => app.annotate(text),
+            Command::Review(days) => app.review(days),
+            Command::ReviewPrompt => {
+                self.ask_about_selected(&mut app.state, InputPurpose::ReviewUntil)
+            }
+            Command::ReviewUntil(expr) => app.review_until(expr),
             Command::Open => app.open_selected(),
             Command::OpenUrl(url) => app.open_url(&url),
             Command::Comment => {
@@ -356,7 +277,7 @@ impl Ui {
                     return Ok(());
                 };
                 let header = format!("Comment on {} – {}", row.item.reference, row.item.title);
-                match edit_text(terminal, &header)? {
+                match editor::edit_text(terminal, &header)? {
                     Some(body) => app.perform(ForgeAction::Comment(body)),
                     None => app.state.notify("Comment cancelled", false),
                 }
@@ -367,13 +288,11 @@ impl Ui {
             Command::ClearTodo => app.perform(ForgeAction::MarkTodoDone),
             Command::Perform(action) => app.perform(action),
             Command::Filter => {
-                self.modal = Some(Modal::Input {
-                    purpose: InputPurpose::Filter,
-                    buffer: app.state.filter.clone(),
-                })
+                self.modal = Some(Modal::input(InputPurpose::Filter, app.state.filter.clone()))
             }
             Command::FilterEpic(epic) => app.state.set_epic_filter(epic),
-            Command::ToggleWaiting => app.state.toggle_waiting(),
+            Command::ToggleDeferred => app.state.toggle_deferred(),
+            Command::ToggleForge(name) => app.toggle_forge(name),
             Command::ClearFilters => {
                 app.state.set_filter(String::new());
                 app.state.set_epic_filter(None);
@@ -471,22 +390,23 @@ impl Ui {
         }
 
         self.draw_footer(frame, footer, state);
-        self.draw_modal(frame, state);
+        if let Some(modal) = &self.modal {
+            modal.draw(frame, state);
+        }
     }
 
     fn draw_footer(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {
-        let mut spans = match &state.tracking.active {
-            Some(a) => vec![Span::styled(
-                format!(
-                    " ⏱ {} {} ",
-                    a.description,
-                    hm(chrono::Local::now() - a.since)
-                ),
+        let mut spans = match &state.tracking.running {
+            Some(i) => vec![Span::styled(
+                format!(" ⏱ {} {} ", i.title(), hm(i.duration())),
                 theme::TRACKING,
             )],
             None => vec![Span::styled(" not tracking ", theme::DIM)],
         };
         spans.push(Span::styled("│ ", theme::DIM));
+        if let Some(n) = self.count {
+            spans.push(Span::styled(format!("{n}…  "), theme::KEY));
+        }
         if self.ctrl_w {
             spans.push(Span::styled(
                 "^w: v split │ s stack │ c close │ n new view │ x close view │ w next",
@@ -510,182 +430,4 @@ impl Ui {
         }
         frame.render_widget(Line::from(spans), area);
     }
-
-    fn draw_modal(&self, frame: &mut Frame, state: &AppState) {
-        let Some(modal) = &self.modal else { return };
-        let area = frame.area();
-        match modal {
-            Modal::Input { purpose, buffer } => {
-                let title = match purpose {
-                    InputPurpose::Filter => " Filter (Enter keeps, Esc clears) ".to_string(),
-                    InputPurpose::Annotate => {
-                        let what = state
-                            .selected_row()
-                            .map_or("", |r| r.item.reference.as_str());
-                        format!(" What did you do on {what}? ")
-                    }
-                };
-                let rect = centered(area, 60, 3);
-                frame.render_widget(Clear, rect);
-                frame.render_widget(
-                    Paragraph::new(format!("{buffer}▏"))
-                        .block(Block::bordered().title(title).border_style(theme::FOCUS)),
-                    rect,
-                );
-            }
-            Modal::Confirm { prompt, .. } => {
-                let rect = centered(area, 40, 3);
-                frame.render_widget(Clear, rect);
-                let line = Line::from(vec![
-                    Span::raw(format!("{prompt}  ")),
-                    Span::styled("y", theme::KEY),
-                    Span::raw("es / "),
-                    Span::styled("n", theme::KEY),
-                    Span::raw("o"),
-                ]);
-                frame.render_widget(
-                    Paragraph::new(line).block(
-                        Block::bordered()
-                            .title(" Confirm ")
-                            .border_style(theme::WARN),
-                    ),
-                    rect,
-                );
-            }
-            Modal::Picker { placement, index } => {
-                let title = match placement {
-                    Placement::Split(SplitDir::Row) => " Split side by side with… ",
-                    Placement::Split(SplitDir::Column) => " Split stacked with… ",
-                    Placement::NewView => " New view with… ",
-                };
-                let lines: Vec<Line> = REGISTRY
-                    .iter()
-                    .enumerate()
-                    .map(|(i, k)| {
-                        let style = if i == *index {
-                            Style::new().add_modifier(Modifier::REVERSED)
-                        } else {
-                            Style::new()
-                        };
-                        Line::from(vec![
-                            Span::styled(format!("{:<8}", k.name), style),
-                            Span::styled(format!(" {}", k.about), theme::DIM),
-                        ])
-                    })
-                    .collect();
-                let rect = centered(area, 60, lines.len() as u16 + 2);
-                frame.render_widget(Clear, rect);
-                frame.render_widget(
-                    Paragraph::new(lines)
-                        .block(Block::bordered().title(title).border_style(theme::FOCUS)),
-                    rect,
-                );
-            }
-            Modal::Help => {
-                let lines: Vec<Line> = KEYS
-                    .iter()
-                    .map(|(k, what)| {
-                        Line::from(vec![
-                            Span::styled(format!("{k:<14}"), theme::KEY),
-                            Span::raw(*what),
-                        ])
-                    })
-                    .collect();
-                let rect = centered(area, 60, lines.len() as u16 + 2);
-                frame.render_widget(Clear, rect);
-                frame.render_widget(
-                    Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-                        Block::bordered()
-                            .title(" Keys (any key closes) ")
-                            .border_style(theme::FOCUS),
-                    ),
-                    rect,
-                );
-            }
-        }
-    }
-}
-
-fn global_key(key: KeyEvent) -> Option<Command> {
-    Some(match key.code {
-        KeyCode::Char('q') => Command::Quit,
-        KeyCode::Char('r') => Command::Refresh,
-        KeyCode::Char('s') => Command::ToggleTracking,
-        KeyCode::Char('S') => Command::StopTracking,
-        KeyCode::Char('a') => Command::Annotate,
-        KeyCode::Char('o') | KeyCode::Enter => Command::Open,
-        KeyCode::Char('c') => Command::Comment,
-        KeyCode::Char('A') => Command::Approve,
-        KeyCode::Char('U') => Command::Unapprove,
-        KeyCode::Char('M') => Command::Merge,
-        KeyCode::Char('d') => Command::ClearTodo,
-        KeyCode::Char('/') => Command::Filter,
-        KeyCode::Esc => Command::ClearFilters,
-        KeyCode::Char('W') => Command::ToggleWaiting,
-        KeyCode::Char('?') => Command::Help,
-        KeyCode::Tab => Command::FocusNext,
-        KeyCode::BackTab => Command::FocusPrev,
-        KeyCode::Char('[') => Command::CycleView(-1),
-        KeyCode::Char(']') => Command::CycleView(1),
-        KeyCode::Char(c @ '1'..='9') => Command::GotoView(c as usize - '1' as usize),
-        _ => return None,
-    })
-}
-
-fn centered(area: Rect, percent_width: u16, height: u16) -> Rect {
-    let width = (area.width * percent_width / 100).max(30).min(area.width);
-    let height = height.min(area.height);
-    Rect::new(
-        area.x + (area.width - width) / 2,
-        area.y + (area.height - height) / 3,
-        width,
-        height,
-    )
-}
-
-const MARKER: &str = "<!-- forgelink:";
-
-/// Hand the terminal to `$VISUAL`/`$EDITOR` for a longer text, like `git commit` does.
-fn edit_text(terminal: &mut DefaultTerminal, header: &str) -> Result<Option<String>> {
-    let mut file = tempfile::Builder::new()
-        .prefix("forgelink-")
-        .suffix(".md")
-        .tempfile()?;
-    writeln!(
-        file,
-        "\n\n{MARKER} {header}\n     This block is removed. Save an empty file to cancel. -->"
-    )?;
-    file.flush()?;
-
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".into());
-    disable_raw_mode()?;
-    execute!(std::io::stdout(), LeaveAlternateScreen)?;
-    // `sh -c` so EDITOR can carry arguments, e.g. `code --wait`.
-    let status = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("sh")
-        .arg(file.path())
-        .status();
-    enable_raw_mode()?;
-    execute!(std::io::stdout(), EnterAlternateScreen)?;
-    terminal.clear()?;
-
-    if !status?.success() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(file.path())?;
-    let text = match text.find(MARKER) {
-        Some(start) => {
-            let end = text[start..]
-                .find("-->")
-                .map_or(text.len(), |e| start + e + 3);
-            format!("{}{}", &text[..start], &text[end..])
-        }
-        None => text,
-    };
-    let text = text.trim();
-    Ok((!text.is_empty()).then(|| text.to_string()))
 }

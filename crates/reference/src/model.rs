@@ -242,9 +242,21 @@ impl WorkItem {
         self.todo.is_none() && self.start_date.is_some_and(|d| d > today)
     }
 
-    /// The Taskwarrior description, which the Timewarrior hook also adds as a tag.
+    /// The Taskwarrior description of a forge item's task, which the Timewarrior hook also adds
+    /// as a tag.
     pub fn task_description(&self) -> String {
         format!("{} {}", self.reference, self.title)
+    }
+
+    /// The Timewarrior tag that marks time spent on this item. For forge items it is the
+    /// reference, which survives a title change on the forge and is short enough to type in
+    /// `timew track`. Plain tasks use their description, because their reference (`task 4`)
+    /// shifts as other tasks complete.
+    pub fn timew_tag(&self) -> &str {
+        match self.kind {
+            ItemKind::Task => &self.title,
+            _ => &self.reference,
+        }
     }
 }
 

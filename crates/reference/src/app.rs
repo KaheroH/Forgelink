@@ -3,25 +3,58 @@
 //! Slow work (HTTP, `task`, `timew`) runs on the tokio runtime and reports back as a `Msg` over
 //! a channel. The UI thread never awaits: it draws, polls keys, and drains messages. That keeps
 //! the event loop simple and means the terminal can be handed to `$EDITOR` at any moment.
+//!
+//! Each job carries the span it was spawned in, so its result is handled, and logged, under
+//! the same trace ID as the key that started it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, Days, Local, NaiveDate, Utc};
+use tracing::{Instrument, Span, debug, info, info_span, warn};
 
 use crate::config::{Config, TimeMode};
 use crate::forge::{self, Forge, ForgeAction};
 use crate::model::{Comment, Epic, WorkItem, merge_duplicates};
 use crate::next_steps::{self, NextStep};
+use crate::review::Review;
 use crate::sort::{self, EpicRow, EpicSort, ItemSort, Priority, PriorityMap, Sort};
-use crate::tracker::{DayLog, Status, Tracker};
+use crate::store::{Saved, Store};
+use crate::trace;
+use crate::tracker::{self, DayLog, Status, Tracker};
+
+/// How often tracking is re-read even when the timew watcher is quiet (or unavailable).
+const STATUS_EVERY: Duration = Duration::from_secs(60);
+/// Timewarrior rewrites a file in several steps; wait for it to settle before reading.
+const TIMEW_SETTLE: Duration = Duration::from_millis(200);
 
 pub struct Row {
     pub item: WorkItem,
     pub steps: Vec<NextStep>,
     pub priority: Option<Priority>,
+}
+
+impl Row {
+    /// Whether the `/` filter keeps this row. `needle` is already lowercase.
+    fn matches(&self, needle: &str) -> bool {
+        let item = &self.item;
+        needle.is_empty()
+            || [&item.title, &item.reference, &item.project, &item.forge]
+                .into_iter()
+                .chain(&item.labels)
+                .any(|s| s.to_lowercase().contains(needle))
+    }
+}
+
+/// Why a row is left out of the list until `W` asks for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deferred {
+    /// Its start date is still ahead.
+    Waiting,
+    /// Reviewed, and hidden until this day.
+    Reviewed(NaiveDate),
 }
 
 pub struct ForgeState {
@@ -32,6 +65,20 @@ pub struct ForgeState {
     pub fetched_at: Option<DateTime<Local>>,
     pub epics: Vec<Epic>,
     pub epic_error: Option<String>,
+}
+
+impl ForgeState {
+    fn new(name: &str) -> Self {
+        ForgeState {
+            name: name.into(),
+            items: vec![],
+            error: None,
+            loading: false,
+            fetched_at: None,
+            epics: vec![],
+            epic_error: None,
+        }
+    }
 }
 
 /// Comments as fetched for one version of an item. A newer `updated_at` on the item means
@@ -55,8 +102,10 @@ pub struct AppState {
     pub filter: String,
     /// URL of the epic the items list is narrowed to.
     pub epic_filter: Option<String>,
-    /// Show items whose start date is still ahead.
-    pub show_waiting: bool,
+    /// Show items that are waiting or reviewed.
+    pub show_deferred: bool,
+    /// Reviews and hidden forges, as last saved.
+    pub saved: Saved,
     /// Shared rather than per pane, because the selection moves through rows in display order.
     pub items_sort: Sort<ItemSort>,
     /// Group items by type before applying `items_sort`.
@@ -67,6 +116,8 @@ pub struct AppState {
     pub headers: bool,
     pub priorities: PriorityMap,
     pub tracking: Status,
+    /// Key of the row the running interval belongs to, worked out by `retrack`.
+    pub tracked: Option<String>,
     pub time_mode: TimeMode,
     pub log_date: NaiveDate,
     pub log: Option<Result<DayLog, String>>,
@@ -75,42 +126,63 @@ pub struct AppState {
     pub message: Option<Message>,
 }
 
+fn today() -> NaiveDate {
+    Local::now().date_naive()
+}
+
 impl AppState {
     pub fn loading(&self) -> bool {
         self.forges.iter().any(|f| f.loading)
     }
 
-    /// Rows matching the filter, in display order.
-    pub fn visible(&self) -> Vec<&Row> {
-        let needle = self.filter.to_lowercase();
-        let today = Local::now().date_naive();
+    pub fn forge_hidden(&self, name: &str) -> bool {
+        self.saved.hidden_forges.contains(name)
+    }
+
+    pub fn deferred(&self, item: &WorkItem, today: NaiveDate) -> Option<Deferred> {
+        if let Some(review) = self.saved.reviews.get(item.key())
+            && review.lapsed(item, today).is_none()
+        {
+            return Some(Deferred::Reviewed(review.until));
+        }
+        item.is_waiting(today).then_some(Deferred::Waiting)
+    }
+
+    /// Rows from forges that aren't hidden, ignoring every other filter.
+    fn shown_forge_rows(&self) -> impl Iterator<Item = &Row> {
         self.rows
             .iter()
+            .filter(|r| !self.forge_hidden(&r.item.forge))
+    }
+
+    /// Rows matching every filter, in display order.
+    pub fn visible(&self) -> Vec<&Row> {
+        let needle = self.filter.to_lowercase();
+        let today = today();
+        self.shown_forge_rows()
             .filter(|r| self.epic_filter.is_none() || r.item.epic == self.epic_filter)
-            .filter(|r| self.show_waiting || !r.item.is_waiting(today))
-            .filter(|r| {
-                needle.is_empty()
-                    || [
-                        &r.item.title,
-                        &r.item.reference,
-                        &r.item.project,
-                        &r.item.forge,
-                    ]
-                    .iter()
-                    .any(|s| s.to_lowercase().contains(&needle))
-                    || r.item
-                        .labels
-                        .iter()
-                        .any(|l| l.to_lowercase().contains(&needle))
-            })
+            .filter(|r| self.show_deferred || self.deferred(&r.item, today).is_none())
+            .filter(|r| r.matches(&needle))
             .collect()
     }
 
-    /// Epics from every forge, in `sort` order.
+    /// How many rows are waiting and how many reviewed, among forges that are shown.
+    pub fn deferred_counts(&self) -> (usize, usize) {
+        let today = today();
+        self.shown_forge_rows()
+            .filter_map(|r| self.deferred(&r.item, today))
+            .fold((0, 0), |(w, r), d| match d {
+                Deferred::Waiting => (w + 1, r),
+                Deferred::Reviewed(_) => (w, r + 1),
+            })
+    }
+
+    /// Epics from every shown forge, in `sort` order.
     pub fn epics(&self, sort: Sort<EpicSort>) -> Vec<EpicRow<'_>> {
         let mut epics: Vec<EpicRow> = self
             .forges
             .iter()
+            .filter(|f| !self.forge_hidden(&f.name))
             .flat_map(|f| &f.epics)
             .map(|epic| EpicRow {
                 epic,
@@ -153,17 +225,8 @@ impl AppState {
             .find(|e| e.url == url)
     }
 
-    /// Items hidden because they haven't started yet.
-    pub fn waiting(&self) -> usize {
-        let today = Local::now().date_naive();
-        self.rows
-            .iter()
-            .filter(|r| r.item.is_waiting(today))
-            .count()
-    }
-
-    pub fn toggle_waiting(&mut self) {
-        self.show_waiting = !self.show_waiting;
+    pub fn toggle_deferred(&mut self) {
+        self.show_deferred = !self.show_deferred;
         self.fix_selection();
     }
 
@@ -178,7 +241,41 @@ impl AppState {
     }
 
     pub fn is_tracking(&self, item: &WorkItem) -> bool {
-        self.tracking.active.as_ref().and_then(|a| a.url.as_deref()) == Some(item.url.as_str())
+        self.tracked.as_deref() == Some(item.key())
+    }
+
+    /// Work out which row the running interval belongs to: the one its tags name, or failing
+    /// that Taskwarrior's active task. Called whenever rows or tracking change.
+    fn retrack(&mut self) {
+        let (tracked, why) = match &self.tracking.running {
+            None => (None, "nothing is running in timew"),
+            Some(running) => match self
+                .rows
+                .iter()
+                .find(|r| tracker::belongs_to(running, &r.item))
+            {
+                Some(row) => (
+                    Some(row.item.key().to_string()),
+                    "the interval's tags name it",
+                ),
+                None => match &self.tracking.active_task {
+                    Some(key) if self.rows.iter().any(|r| r.item.key() == key) => (
+                        Some(key.clone()),
+                        "no tag names an item, but it is the active task",
+                    ),
+                    _ => (None, "no item matches the running interval"),
+                },
+            },
+        };
+        if tracked != self.tracked {
+            info!(
+                tracked = tracked.as_deref(),
+                interval = self.tracking.running.as_ref().map(|i| i.title()),
+                reason = why,
+                "tracked item changed"
+            );
+            self.tracked = tracked;
+        }
     }
 
     /// Move the selection within the visible rows. `delta` is clamped, `isize::MIN/MAX` jump to the ends.
@@ -200,6 +297,19 @@ impl AppState {
             Some(i) => i.saturating_add_signed(delta).min(keys.len() - 1),
         };
         self.selected = Some(keys[next].clone());
+    }
+
+    /// Before `key` drops out of the list, select its neighbour, so the selection stays where
+    /// you were working instead of jumping to the top.
+    fn step_off(&mut self, key: &str) {
+        let visible = self.visible();
+        let Some(at) = visible.iter().position(|r| r.item.key() == key) else {
+            return;
+        };
+        let next = visible
+            .get(at + 1)
+            .or(at.checked_sub(1).and_then(|i| visible.get(i)));
+        self.selected = next.map(|r| r.item.key().to_string());
     }
 
     /// Make sure something visible is selected after the rows or filter changed.
@@ -234,12 +344,40 @@ impl AppState {
             })
             .collect();
         self.resort();
+        self.retrack();
         self.fix_selection();
     }
 
+    /// Forget reviews that no longer hide their item, and say whether any went.
+    fn drop_lapsed_reviews(&mut self) -> bool {
+        let today = today();
+        let lapsed: Vec<(String, &str)> = self
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let why = self
+                    .saved
+                    .reviews
+                    .get(r.item.key())?
+                    .lapsed(&r.item, today)?;
+                Some((r.item.key().to_string(), why))
+            })
+            .collect();
+        for (key, why) in &lapsed {
+            info!(item = %key, reason = why, "showing a reviewed item again");
+            self.saved.reviews.remove(key);
+        }
+        !lapsed.is_empty()
+    }
+
     pub fn notify(&mut self, text: impl Into<String>, error: bool) {
+        let text = text.into();
+        match error {
+            true => warn!(message = %text, "told the user"),
+            false => debug!(message = %text, "told the user"),
+        }
         self.message = Some(Message {
-            text: text.into(),
+            text,
             error,
             at: Instant::now(),
         });
@@ -257,6 +395,8 @@ pub enum Msg {
         result: Result<Vec<Epic>>,
     },
     Tracking(Result<Status>),
+    /// Timewarrior's data changed on disk, by forgelink or anyone else.
+    TimewChanged,
     /// Forge dates copied onto existing tasks; the number that changed.
     DatesSynced(Result<usize>),
     Day(NaiveDate, Result<DayLog>),
@@ -264,6 +404,11 @@ pub enum Msg {
         key: String,
         updated_at: DateTime<Utc>,
         result: Result<Vec<Comment>>,
+    },
+    /// The date typed into the review prompt, resolved by Taskwarrior.
+    ReviewDate {
+        key: String,
+        result: Result<NaiveDate>,
     },
     /// A write finished. `refetch` names the forge whose data it changed.
     Done {
@@ -277,12 +422,17 @@ pub struct App {
     pub open_cmd: String,
     forges: Vec<Arc<dyn Forge>>,
     tracker: Arc<Tracker>,
+    store: Store,
     rt: tokio::runtime::Handle,
-    tx: mpsc::Sender<Msg>,
-    rx: mpsc::Receiver<Msg>,
+    tx: mpsc::Sender<(Span, Msg)>,
+    rx: mpsc::Receiver<(Span, Msg)>,
+    /// Kept alive for as long as the app runs; `None` when timew's data can't be watched.
+    _timew_watcher: Option<notify::RecommendedWatcher>,
     refresh_every: Duration,
     last_refresh: Instant,
     last_status: Instant,
+    /// When to re-read tracking after the watcher saw timew write.
+    timew_settles: Option<Instant>,
     comments_pending: HashSet<String>,
     /// The selected key and when it became selected, to wait for the selection to settle.
     settled: Option<(String, Instant)>,
@@ -300,33 +450,39 @@ impl App {
             &cfg.taskwarrior,
         )));
         let tracker = Arc::new(rt.block_on(Tracker::new(&cfg.taskwarrior)));
+        let store = Store::new(Store::default_path());
         let (tx, rx) = mpsc::channel();
+        let watcher = {
+            let tx = tx.clone();
+            tracker::timewarrior::watch(move || {
+                // The receiver only goes away on quit.
+                let _ = tx.send((Span::none(), Msg::TimewChanged));
+            })
+        };
+        let watcher = match watcher {
+            Ok(w) => Some(w),
+            Err(e) => {
+                warn!(error = %format!("{e:#}"), "polling tracking every 60 s because timew's data can't be watched");
+                None
+            }
+        };
         let state = AppState {
-            forges: forges
-                .iter()
-                .map(|f| ForgeState {
-                    name: f.name().into(),
-                    items: vec![],
-                    error: None,
-                    loading: false,
-                    fetched_at: None,
-                    epics: vec![],
-                    epic_error: None,
-                })
-                .collect(),
+            forges: forges.iter().map(|f| ForgeState::new(f.name())).collect(),
             rows: vec![],
             selected: None,
             filter: String::new(),
             epic_filter: None,
-            show_waiting: false,
+            show_deferred: false,
+            saved: store.load(today()),
             items_sort: Sort::new(cfg.ui.sort.items),
             by_type: false,
             epics_sort: Sort::new(cfg.ui.sort.epics),
             headers: cfg.ui.headers,
             priorities: cfg.priority.clone(),
             tracking: Status::default(),
+            tracked: None,
             time_mode: tracker.mode(),
-            log_date: Local::now().date_naive(),
+            log_date: today(),
             log: None,
             comments: HashMap::new(),
             message: None,
@@ -336,12 +492,15 @@ impl App {
             open_cmd: cfg.open_cmd.clone(),
             forges,
             tracker,
+            store,
             rt,
             tx,
             rx,
+            _timew_watcher: watcher,
             refresh_every: Duration::from_secs(cfg.refresh_secs.max(30)),
             last_refresh: Instant::now(),
             last_status: Instant::now(),
+            timew_settles: None,
             comments_pending: HashSet::new(),
             settled: None,
         };
@@ -351,12 +510,27 @@ impl App {
         Ok(app)
     }
 
+    /// Run `job` in the background, under the current span and trace ID.
     fn spawn(&self, job: impl Future<Output = Msg> + Send + 'static) {
         let tx = self.tx.clone();
+        let span = Span::current();
+        let job = trace::scoped(trace::current(), job).instrument(span.clone());
         self.rt.spawn(async move {
             // The receiver only goes away on quit, when nobody cares about the result.
-            let _ = tx.send(job.await);
+            let _ = tx.send((span, job.await));
         });
+    }
+
+    /// Run `f` as a job of its own, with a fresh trace ID, for work no key asked for.
+    fn background(&mut self, job: &'static str, f: impl FnOnce(&mut Self)) {
+        let id = trace::new_id();
+        let _trace = trace::enter(&id);
+        let _span = info_span!("background", trace_id = %id, job).entered();
+        f(self)
+    }
+
+    fn forge_named(&self, name: &str) -> Option<Arc<dyn Forge>> {
+        self.forges.iter().find(|f| f.name() == name).cloned()
     }
 
     pub fn refresh(&mut self) {
@@ -411,7 +585,7 @@ impl App {
                 return;
             }
         }
-        let Some(forge) = self.forges.iter().find(|f| f.name() == item.forge).cloned() else {
+        let Some(forge) = self.forge_named(&item.forge) else {
             return;
         };
         let item = item.clone();
@@ -439,7 +613,7 @@ impl App {
 
     pub fn shift_day(&mut self, days: i64) {
         self.state.log_date = match days {
-            0 => Local::now().date_naive(),
+            0 => today(),
             n => self.state.log_date + chrono::Duration::days(n),
         };
         self.state.log = None;
@@ -458,10 +632,11 @@ impl App {
         let Some(item) = self.selected_item() else {
             return;
         };
+        let tracked = self.state.is_tracking(&item);
         let tracker = self.tracker.clone();
         self.spawn(async move {
             Msg::Done {
-                result: tracker.toggle(&item).await,
+                result: tracker.toggle(&item, tracked).await,
                 refetch: None,
             }
         });
@@ -481,20 +656,96 @@ impl App {
         let Some(item) = self.selected_item() else {
             return;
         };
+        let tracked = self.state.is_tracking(&item);
         let tracker = self.tracker.clone();
         self.spawn(async move {
             Msg::Done {
-                result: tracker.annotate(&item, &text).await,
+                result: tracker.annotate(&item, &text, tracked).await,
                 refetch: None,
             }
         });
+    }
+
+    /// `R`: hide the selected item for `days` (tomorrow when `None`), or bring back one that is
+    /// already reviewed when no count was given.
+    pub fn review(&mut self, days: Option<u32>) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        if days.is_none() && self.state.saved.reviews.remove(item.key()).is_some() {
+            info!(item = %item.reference, "unreviewed because R was pressed on a reviewed item");
+            self.save();
+            self.state
+                .notify(format!("{} is back in the list", item.reference), false);
+            return;
+        }
+        let days = days.unwrap_or(1);
+        let Some(until) = today().checked_add_days(Days::new(days.into())) else {
+            self.state
+                .notify(format!("{days} days is past the end of the calendar"), true);
+            return;
+        };
+        info!(item = %item.reference, days, %until, "reviewing for a count of days");
+        self.mark_reviewed(&item, until);
+    }
+
+    /// `0R`: hide the selected item until a date Taskwarrior can read.
+    pub fn review_until(&mut self, expr: String) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        let tracker = self.tracker.clone();
+        self.spawn(async move {
+            Msg::ReviewDate {
+                key: item.key().to_string(),
+                result: tracker.date(&expr).await,
+            }
+        });
+    }
+
+    fn mark_reviewed(&mut self, item: &WorkItem, until: NaiveDate) {
+        if !self.state.show_deferred {
+            self.state.step_off(item.key());
+        }
+        self.state
+            .saved
+            .reviews
+            .insert(item.key().to_string(), Review::of(item, until, Utc::now()));
+        self.save();
+        self.state.fix_selection();
+        self.state.notify(
+            format!(
+                "Reviewed {} – back {}",
+                item.reference,
+                until.format("%a %d %b")
+            ),
+            false,
+        );
+    }
+
+    pub fn toggle_forge(&mut self, name: String) {
+        let hidden = !self.state.saved.hidden_forges.remove(&name);
+        if hidden {
+            self.state.saved.hidden_forges.insert(name.clone());
+        }
+        info!(forge = %name, hidden, "toggled a forge's items");
+        self.save();
+        self.state.fix_selection();
+        let what = if hidden { "hidden" } else { "shown" };
+        self.state.notify(format!("{name} items {what}"), false);
+    }
+
+    fn save(&mut self) {
+        if let Err(e) = self.store.save(&self.state.saved) {
+            self.state.notify(format!("saving state: {e:#}"), true);
+        }
     }
 
     pub fn perform(&mut self, action: ForgeAction) {
         let Some(item) = self.selected_item() else {
             return;
         };
-        let Some(forge) = self.forges.iter().find(|f| f.name() == item.forge).cloned() else {
+        let Some(forge) = self.forge_named(&item.forge) else {
             self.state
                 .notify(format!("No forge named {}", item.forge), true);
             return;
@@ -507,15 +758,14 @@ impl App {
             && self.state.is_tracking(&item);
         let tracker = self.tracker.clone();
         self.spawn(async move {
-            let result = match stop_first {
-                true => tracker.stop().await.map(drop),
-                false => Ok(()),
+            let result = async {
+                if stop_first {
+                    tracker.stop().await?;
+                }
+                forge.perform(&item, &action).await
             };
             Msg::Done {
-                result: match result {
-                    Ok(()) => forge.perform(&item, &action).await,
-                    Err(e) => Err(e),
-                },
+                result: result.await,
                 refetch: Some(forge.name().to_string()),
             }
         });
@@ -534,6 +784,7 @@ impl App {
     pub fn open_url(&mut self, url: &str) {
         let mut parts = self.open_cmd.split_whitespace();
         let Some(program) = parts.next() else { return };
+        debug!(program, url, "opening");
         let spawned = std::process::Command::new(program)
             .args(parts)
             .arg(url)
@@ -548,15 +799,22 @@ impl App {
 
     /// Apply finished jobs and kick off periodic refreshes. Called every frame.
     pub fn tick(&mut self) {
-        while let Ok(msg) = self.rx.try_recv() {
+        while let Ok((span, msg)) = self.rx.try_recv() {
+            let _span = span.entered();
             self.handle(msg);
         }
         self.load_comments();
         if self.last_refresh.elapsed() >= self.refresh_every {
-            self.refresh();
+            self.background("refresh", Self::refresh);
         }
-        if self.last_status.elapsed() >= Duration::from_secs(60) {
-            self.refresh_tracking();
+        if self.timew_settles.is_some_and(|at| at <= Instant::now()) {
+            self.timew_settles = None;
+            self.background("timew changed", |app| {
+                app.refresh_tracking();
+                app.load_day();
+            });
+        } else if self.last_status.elapsed() >= STATUS_EVERY {
+            self.background("tracking poll", Self::refresh_tracking);
         }
         if self
             .state
@@ -577,6 +835,7 @@ impl App {
                 fs.loading = false;
                 let fresh = match result {
                     Ok(items) => {
+                        info!(forge = %forge, items = items.len(), "fetched items");
                         fs.items = items;
                         fs.error = None;
                         fs.fetched_at = Some(Local::now());
@@ -584,11 +843,16 @@ impl App {
                     }
                     // Keep the stale items: something to look at beats an empty list.
                     Err(e) => {
+                        warn!(forge = %forge, error = %format!("{e:#}"), "fetch failed, keeping the last items");
                         fs.error = Some(format!("{e:#}"));
                         None
                     }
                 };
                 self.state.rebuild_rows();
+                if self.state.drop_lapsed_reviews() {
+                    self.save();
+                    self.state.fix_selection();
+                }
                 if let Some(items) = fresh {
                     let tracker = self.tracker.clone();
                     self.spawn(async move { Msg::DatesSynced(tracker.sync_dates(&items).await) });
@@ -600,10 +864,14 @@ impl App {
                 };
                 match result {
                     Ok(epics) => {
+                        debug!(forge = %forge, epics = epics.len(), "fetched epics");
                         fs.epics = epics;
                         fs.epic_error = None;
                     }
-                    Err(e) => fs.epic_error = Some(format!("{e:#}")),
+                    Err(e) => {
+                        warn!(forge = %forge, error = %format!("{e:#}"), "epics fetch failed");
+                        fs.epic_error = Some(format!("{e:#}"))
+                    }
                 }
             }
             Msg::DatesSynced(Ok(0)) => {}
@@ -611,8 +879,17 @@ impl App {
                 .state
                 .notify(format!("Copied forge dates onto {n} task(s)"), false),
             Msg::DatesSynced(Err(e)) => self.state.notify(format!("task dates: {e:#}"), true),
-            Msg::Tracking(Ok(status)) => self.state.tracking = status,
+            Msg::Tracking(Ok(status)) => {
+                self.state.tracking = status;
+                self.state.retrack();
+            }
             Msg::Tracking(Err(e)) => self.state.notify(format!("tracking: {e:#}"), true),
+            Msg::TimewChanged => {
+                if self.timew_settles.is_none() {
+                    debug!("timew data changed, re-reading once it settles");
+                    self.timew_settles = Some(Instant::now() + TIMEW_SETTLE);
+                }
+            }
             Msg::Day(date, result) if date == self.state.log_date => {
                 self.state.log = Some(result.map_err(|e| format!("{e:#}")))
             }
@@ -628,9 +905,33 @@ impl App {
                     .comments
                     .insert(key, Comments { updated_at, result });
             }
+            Msg::ReviewDate { key, result } => {
+                let Some(item) = self
+                    .state
+                    .rows
+                    .iter()
+                    .find(|r| r.item.key() == key)
+                    .map(|r| r.item.clone())
+                else {
+                    return;
+                };
+                match result {
+                    Ok(until) if until > today() => {
+                        info!(item = %item.reference, %until, "reviewing until a typed date");
+                        self.mark_reviewed(&item, until)
+                    }
+                    Ok(until) => self
+                        .state
+                        .notify(format!("{until} isn't after today"), true),
+                    Err(e) => self.state.notify(format!("{e:#}"), true),
+                }
+            }
             Msg::Done { result, refetch } => {
                 match result {
-                    Ok(text) => self.state.notify(text, false),
+                    Ok(text) => {
+                        info!(result = %text, "action finished");
+                        self.state.notify(text, false)
+                    }
                     Err(e) => self.state.notify(format!("{e:#}"), true),
                 }
                 // A tracker write changes Taskwarrior, which is a source too; a forge write
