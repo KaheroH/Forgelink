@@ -3,7 +3,7 @@
 //! Lists come from the search API, which covers every repo I can see, and TODOs are
 //! notifications. Set `host` for GitHub Enterprise; it defaults to github.com.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::{StreamExt, stream};
@@ -11,19 +11,22 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::sync::OnceCell;
 
-use super::http::{self, TokenSource, base_url, client};
+use super::http::{Api, base_url};
 use super::{COMMENTS, Forge, ForgeAction};
 use crate::config::ForgeConfig;
 use crate::model::*;
 
 pub struct GitHub {
     name: String,
-    api: String,
     web: String,
-    http: reqwest::Client,
-    token: TokenSource,
+    api: Api,
     me: OnceCell<String>,
 }
+
+const HEADERS: &[(&str, &str)] = &[
+    ("Accept", "application/vnd.github+json"),
+    ("X-GitHub-Api-Version", "2022-11-28"),
+];
 
 #[derive(Deserialize)]
 struct User {
@@ -130,43 +133,14 @@ impl GitHub {
         };
         Ok(GitHub {
             name: cfg.name.clone(),
-            api,
             web,
-            http: client()?,
-            token: TokenSource::new(&cfg.token_cmd),
+            api: Api::new(api, &cfg.token_cmd, HEADERS)?,
             me: OnceCell::new(),
         })
     }
 
-    async fn send(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<&serde_json::Value>,
-    ) -> Result<reqwest::Response> {
-        let url = format!("{}{path}", self.api);
-        http::send(&self.token, |token| {
-            let req = self
-                .http
-                .request(method.clone(), &url)
-                .bearer_auth(token)
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28");
-            match body {
-                Some(body) => req.json(body),
-                None => req,
-            }
-        })
-        .await
-    }
-
     async fn get<T: DeserializeOwned>(&self, path: impl Into<String> + Send) -> Result<T> {
-        let path = path.into();
-        self.send(reqwest::Method::GET, &path, None)
-            .await?
-            .json()
-            .await
-            .with_context(|| format!("decoding {path}"))
+        self.api.get(path).await
     }
 
     async fn me(&self) -> Result<&str> {
@@ -356,7 +330,7 @@ impl GitHub {
         path: &str,
         body: serde_json::Value,
     ) -> Result<()> {
-        self.send(method, path, Some(&body)).await.map(drop)
+        self.api.send(method, path, Some(&body)).await.map(drop)
     }
 }
 
@@ -446,12 +420,13 @@ impl Forge for GitHub {
                     bail!("{} has no unread notification", item.reference)
                 };
                 // DELETE marks the thread as done (not merely read).
-                self.send(
-                    Method::DELETE,
-                    &format!("/notifications/threads/{}", todo.id),
-                    None,
-                )
-                .await?;
+                self.api
+                    .send(
+                        Method::DELETE,
+                        &format!("/notifications/threads/{}", todo.id),
+                        None,
+                    )
+                    .await?;
             }
             ForgeAction::Comment(_) if n == 0 => bail!("can only comment on issues and PRs"),
             ForgeAction::Comment(body) => {

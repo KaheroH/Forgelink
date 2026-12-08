@@ -23,9 +23,7 @@ pub struct TaskSource {
 impl TaskSource {
     pub fn new(cfg: &TaskConfig) -> Self {
         TaskSource {
-            tw: Taskwarrior {
-                tag: cfg.tag.clone(),
-            },
+            tw: Taskwarrior::new(&cfg.tag),
         }
     }
 

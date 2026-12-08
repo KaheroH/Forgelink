@@ -68,8 +68,8 @@ pub const REGISTRY: &[PaneKind] = &[
     },
     PaneKind {
         name: "forges",
-        about: "Forge connection status and time-tracking mode",
-        make: || Box::new(forges::Forges),
+        about: "Forge status and time-tracking mode; Space hides a forge",
+        make: || Box::new(forges::Forges::default()),
     },
 ];
 

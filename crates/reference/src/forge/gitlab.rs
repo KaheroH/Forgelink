@@ -11,7 +11,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use super::http::{self, TokenSource, base_url, client};
+use super::http::{Api, base_url};
 use super::{COMMENTS, Forge, ForgeAction};
 use crate::config::ForgeConfig;
 use crate::model::*;
@@ -19,9 +19,7 @@ use crate::model::*;
 pub struct GitLab {
     name: String,
     web: String,
-    api: String,
-    http: reqwest::Client,
-    token: TokenSource,
+    api: Api,
     me: OnceCell<User>,
     epic_groups: Vec<String>,
 }
@@ -165,40 +163,16 @@ impl GitLab {
         Ok(GitLab {
             name: cfg.name.clone(),
             web: base_url(host),
-            api: format!("{}/api/v4", base_url(host)),
-            http: client()?,
-            token: TokenSource::new(&cfg.token_cmd),
+            // GitLab takes both personal access tokens and OAuth tokens as `Bearer`; the
+            // `PRIVATE-TOKEN` header only works for the former.
+            api: Api::new(format!("{}/api/v4", base_url(host)), &cfg.token_cmd, &[])?,
             me: OnceCell::new(),
             epic_groups: cfg.epic_groups.clone(),
         })
     }
 
-    /// GitLab takes both personal access tokens and OAuth tokens as `Bearer`; the
-    /// `PRIVATE-TOKEN` header only works for the former.
-    async fn send(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<reqwest::Response> {
-        let url = format!("{}{path}", self.api);
-        http::send(&self.token, |token| {
-            let req = self.http.request(method.clone(), &url).bearer_auth(token);
-            match body {
-                Some(body) => req.json(body),
-                None => req,
-            }
-        })
-        .await
-    }
-
     async fn get<T: DeserializeOwned>(&self, path: impl Into<String> + Send) -> Result<T> {
-        let path = path.into();
-        self.send(reqwest::Method::GET, &path, None)
-            .await?
-            .json()
-            .await
-            .with_context(|| format!("decoding {path}"))
+        self.api.get(path).await
     }
 
     async fn me(&self) -> Result<&User> {
@@ -368,7 +342,7 @@ impl GitLab {
     }
 
     async fn post(&self, path: &str, method: reqwest::Method, body: Option<Value>) -> Result<()> {
-        self.send(method, path, body.as_ref()).await.map(drop)
+        self.api.send(method, path, body.as_ref()).await.map(drop)
     }
 }
 

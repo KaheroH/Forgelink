@@ -82,9 +82,25 @@ uda.forgeurl.label=Forge URL
 
 With the `on-modify.timewarrior` hook installed (it is, in `~/.task/hooks`), `task start` already starts a Timewarrior interval, so forgelink only drives Taskwarrior. Without it, forgelink runs `timew start`/`stop` itself. `time = "auto"` picks between the two.
 
+Timewarrior is the truth about time. The footer timer is its open interval, and the detail pane's "today" is the sum of today's intervals for that item, so `timew move`, `retag`, `delete`, `track` or a plain `timew start` all show up within a moment. forgelink watches Timewarrior's data directory rather than polling it, and re-reads every minute regardless.
+
+How does an interval know which item it belongs to? By tag. Whenever forgelink starts tracking, it makes sure the interval carries the item's reference (`infra!412`) as a tag of its own, which survives the title changing on the forge and is short enough to type: `timew track 9:00 - 10:30 infra!412`. Intervals from before that tag existed still count, because their description tag starts with the reference. Plain tasks are matched by their description, since `task 4` shifts as other tasks complete. When no tag names an item, the running interval is pinned on Taskwarrior's active task instead.
+
 Plain tasks show up in the list as well, marked `TSK`: every pending or waiting task forgelink didn't create. They work like any item, so `s` tracks one and `a` annotates it. `c` also annotates, through `$EDITOR`, and `d` runs `task done` (stopping the clock first if it's the tracked task). Their annotations appear as comments in the detail pane. Their next step comes from the due date, and `priority:H/M/L` ranks like the `Priority::` labels. Under the hood Taskwarrior is just another `Forge` (`forge/taskwarrior.rs`), which is why none of the UI needed to know about it.
 
 Annotations (`a`) go on the task and, if it is the item being tracked, on the running interval too. The Log view combines both for any day: intervals, totals per item and the notes written that day.
+
+## Reviewing and hiding
+
+`R` marks the selected item reviewed: it drops out of the list until tomorrow. A count puts it off longer, so `3R` hides it for three days, and `0R` asks for a date in anything `task calc` reads (`fri`, `eow`, `+2w`, `2026-12-15`). It comes back early when something deserves another look: a new TODO, its pipeline failing, or any update on the forge after the review. `W` shows reviewed items alongside waiting ones, marked `✓`, and `R` on one of those brings it back for good.
+
+The Forges pane hides whole forges: `Space` on a row drops that forge's items and epics everywhere, which is how to keep GitHub out of a work day.
+
+Both are remembered in `~/.local/state/forgelink/state.toml`. That file is state, not config, so losing it only brings hidden things back.
+
+## Logs
+
+forgelink logs to `~/.local/state/forgelink/forgelink.log`, never the terminal. `FORGELINK_LOG` takes a `tracing` filter (`debug`, `forgelink=trace`) and defaults to `info`. Every key gets a trace ID that follows it into background jobs and child processes (as `FORGELINK_TRACE_ID`), so `grep trace_id=3f6c71bc` shows everything one key press set off. Tokens and `token_cmd` output are never logged.
 
 ## Priority and sorting
 
@@ -104,9 +120,10 @@ A / M    approve / merge (asks first)              d     mark TODO done
 < / >    sort by previous / next key               I     invert the sort
 T        group by type (TODOs, MRs, issues, tasks), keeping the sort within groups
 H        show/hide column headers                  Esc   clear filter and epic
-W        show items whose start date is ahead
+R        reviewed: hide until tomorrow (3R three days, 0R pick a date)
+W        show waiting and reviewed items           Space (forges) hide a forge's items
 Enter    (epics) narrow items to the epic
-1-9      switch view                               Tab   next pane
+M-1..9   switch view (bare digits are a count)    Tab   next pane
 ^w v     split side by side                        ^w s  split stacked
 ^w c     close pane                                ^w n  new view
 ```

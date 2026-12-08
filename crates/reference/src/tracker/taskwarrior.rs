@@ -3,10 +3,13 @@
 //! Tasks are found by a `forgeurl` UDA. Rather than asking you to define it in `.taskrc`, every
 //! call passes the definition as `rc.` overrides, so there is no setup step.
 
-use anyhow::{Context, Result, bail};
-use chrono::{Local, NaiveDate, NaiveTime, Utc};
+use std::time::Instant;
+
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncWriteExt, process::Command};
+use tracing::{debug, instrument};
 use uuid::Uuid;
 
 use crate::model::WorkItem;
@@ -18,7 +21,7 @@ const OVERRIDES: &[&str] = &[
     "rc.uda.forgeurl.label=Forge URL",
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Task {
     pub uuid: Uuid,
     /// The short working-set id; changes as tasks are completed, so never stored.
@@ -93,13 +96,33 @@ pub fn date_changes(task: &Task, item: &WorkItem, today: NaiveDate) -> Vec<Strin
 /// though `export` reports them as pending.
 const OPEN: &[&str] = &["(", "status:pending", "or", "status:waiting", ")"];
 
+/// `first` narrowed to open tasks.
+fn open_with(first: &str) -> Vec<&str> {
+    std::iter::once(first).chain(OPEN.iter().copied()).collect()
+}
+
+/// The day `task calc` printed (`2026-12-11T00:00:00`). It echoes anything it can't parse
+/// as a date, durations included, so those come back as errors here.
+fn parse_calc(expr: &str, out: &str) -> Result<NaiveDate> {
+    NaiveDateTime::parse_from_str(out.trim(), "%Y-%m-%dT%H:%M:%S")
+        .map(|t| t.date())
+        .map_err(|_| anyhow!("Taskwarrior doesn't read `{expr}` as a date"))
+}
+
 pub struct Taskwarrior {
-    pub tag: String,
+    tag: String,
 }
 
 impl Taskwarrior {
+    pub fn new(tag: &str) -> Self {
+        Taskwarrior { tag: tag.into() }
+    }
+
+    #[instrument(level = "debug", skip(self, stdin), fields(stdin_bytes = stdin.map(<[u8]>::len)), err)]
     async fn run(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String> {
+        let started = Instant::now();
         let mut cmd = Command::new("task");
+        crate::trace::tag(&mut cmd);
         cmd.args(OVERRIDES).args(args).kill_on_drop(true);
         cmd.stdin(if stdin.is_some() {
             std::process::Stdio::piped()
@@ -116,6 +139,12 @@ impl Taskwarrior {
             pipe.write_all(input).await?;
         }
         let out = child.wait_with_output().await?;
+        debug!(
+            status = out.status.code(),
+            ms = started.elapsed().as_millis() as u64,
+            stdout_bytes = out.stdout.len(),
+            "task finished"
+        );
         if !out.status.success() {
             bail!(
                 "task {}: {}",
@@ -130,7 +159,9 @@ impl Taskwarrior {
         let mut args = filter.to_vec();
         args.push("export");
         let json = self.run(&args, None).await?;
-        serde_json::from_str(&json).context("parsing `task export`")
+        let tasks: Vec<Task> = serde_json::from_str(&json).context("parsing `task export`")?;
+        debug!(?filter, tasks = tasks.len(), "exported tasks");
+        Ok(tasks)
     }
 
     /// All tasks forgelink created, in any state.
@@ -156,10 +187,7 @@ impl Taskwarrior {
 
     /// Pending and waiting tasks that forgelink didn't create: the rest of my to-do list.
     pub async fn plain(&self) -> Result<Vec<Task>> {
-        let filter: Vec<&str> = std::iter::once("forgeurl:")
-            .chain(OPEN.iter().copied())
-            .collect();
-        self.export(&filter).await
+        self.export(&open_with("forgeurl:")).await
     }
 
     pub async fn done(&self, uuid: Uuid) -> Result<()> {
@@ -168,11 +196,7 @@ impl Taskwarrior {
 
     /// Our pending and waiting tasks.
     pub async fn open(&self) -> Result<Vec<Task>> {
-        let tag = format!("+{}", self.tag);
-        let filter: Vec<&str> = std::iter::once(tag.as_str())
-            .chain(OPEN.iter().copied())
-            .collect();
-        self.export(&filter).await
+        self.export(&open_with(&format!("+{}", self.tag))).await
     }
 
     pub async fn modify(&self, uuid: Uuid, changes: &[String]) -> Result<()> {
@@ -184,8 +208,10 @@ impl Taskwarrior {
         self.run(&args, None).await.map(drop)
     }
 
+    #[instrument(skip_all, fields(item = %item.reference), err)]
     pub async fn find_or_create(&self, item: &WorkItem) -> Result<Task> {
         if let Some(task) = self.find(item).await? {
+            debug!(uuid = %task.uuid, "found the item's task");
             return Ok(task);
         }
         if item.task_uuid().is_some() {
@@ -199,20 +225,17 @@ impl Taskwarrior {
             status: "pending".into(),
             project: Some(item.repo_name().to_string()),
             tags: vec![self.tag.clone(), item.kind.tag().to_string()],
-            start: None,
-            id: None,
-            priority: None,
-            modified: None,
             due: due_stamp(item),
             wait: wait_stamp(item, Local::now().date_naive()),
-            annotations: vec![],
             forgeurl: Some(item.url.clone()),
+            ..Task::default()
         };
         self.run(
             &["import", "-"],
             Some(serde_json::to_string(&task)?.as_bytes()),
         )
         .await?;
+        debug!(uuid = %task.uuid, "created a task because the item had none");
         Ok(task)
     }
 
@@ -231,6 +254,18 @@ impl Taskwarrior {
         self.run(&[&uuid.to_string(), "annotate", "--", text], None)
             .await
             .map(drop)
+    }
+
+    /// A Taskwarrior date expression as a day. A bare offset (`+3d`) is a duration to
+    /// Taskwarrior, so it is read as counting from today.
+    #[instrument(skip(self), ret, err)]
+    pub async fn calc_date(&self, expr: &str) -> Result<NaiveDate> {
+        let expr = expr.trim();
+        let full = match expr.starts_with('+') {
+            true => format!("today{expr}"),
+            false => expr.to_string(),
+        };
+        parse_calc(expr, &self.run(&["calc", &full], None).await?)
     }
 
     /// Where hooks live, so we can tell whether the Timewarrior hook is installed.
@@ -258,19 +293,9 @@ mod tests {
 
     fn task() -> Task {
         Task {
-            uuid: Uuid::nil(),
             description: "d".into(),
             status: "pending".into(),
-            project: None,
-            tags: vec![],
-            start: None,
-            id: None,
-            priority: None,
-            modified: None,
-            due: None,
-            wait: None,
-            annotations: vec![],
-            forgeurl: None,
+            ..Task::default()
         }
     }
 
@@ -294,6 +319,16 @@ mod tests {
         t.due = due_stamp(&item);
         t.wait = wait_stamp(&item, today);
         assert!(date_changes(&t, &item, today).is_empty(), "already in step");
+    }
+
+    #[test]
+    fn calc_output_is_a_date_or_an_error() {
+        assert_eq!(
+            parse_calc("fri", "2026-12-11T00:00:00\n").unwrap(),
+            "2026-12-11".parse::<NaiveDate>().unwrap()
+        );
+        assert!(parse_calc("3d", "P3D").is_err(), "a duration, not a date");
+        assert!(parse_calc("nonsense", "nonsense").is_err());
     }
 
     #[test]

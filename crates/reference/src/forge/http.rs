@@ -1,8 +1,14 @@
-//! Bits shared by the HTTP forges: token lookup and turning error responses into messages.
+//! Bits shared by the HTTP forges: an API client with token lookup, and turning error
+//! responses into messages.
+
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use reqwest::{RequestBuilder, Response, StatusCode};
+use reqwest::{Method, Response, StatusCode};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 use tokio::{process::Command, sync::Mutex};
+use tracing::{debug, info, instrument};
 
 /// A token fetched by running a shell command on first use and kept in memory only.
 ///
@@ -43,8 +49,10 @@ impl TokenSource {
         }
     }
 
+    /// Never logs the command or its output: either could hold the secret.
+    #[instrument(level = "debug", skip(self), err)]
     async fn fetch(&self) -> Result<String> {
-        let out = Command::new("sh")
+        let out = crate::trace::tag(&mut Command::new("sh"))
             .arg("-c")
             .arg(&self.cmd)
             .output()
@@ -67,21 +75,72 @@ impl TokenSource {
         if token.is_empty() {
             bail!("token_cmd `{}` printed nothing", self.cmd);
         }
+        debug!("token_cmd produced a token");
         Ok(token)
     }
 }
 
-/// Send a request built by `build` for the current token. On 401, fetch a fresh token and try
-/// once more, which is what keeps an expiring OAuth token working.
-pub async fn send(token: &TokenSource, build: impl Fn(&str) -> RequestBuilder) -> Result<Response> {
-    let current = token.get().await?;
-    let resp = build(&current).send().await?;
-    if resp.status() != StatusCode::UNAUTHORIZED {
-        return check(resp).await;
+/// One forge's REST API: a base URL, the headers it wants on every request, and its token.
+pub struct Api {
+    base: String,
+    headers: &'static [(&'static str, &'static str)],
+    client: reqwest::Client,
+    token: TokenSource,
+}
+
+impl Api {
+    pub fn new(
+        base: String,
+        token_cmd: &str,
+        headers: &'static [(&'static str, &'static str)],
+    ) -> Result<Api> {
+        Ok(Api {
+            base,
+            headers,
+            client: client()?,
+            token: TokenSource::new(token_cmd),
+        })
     }
-    token.invalidate(&current).await;
-    let fresh = token.get().await?;
-    check(build(&fresh).send().await?).await
+
+    /// Send with the current token as `Bearer`. On 401, fetch a fresh token and try once more,
+    /// which is what keeps an expiring OAuth token working.
+    #[instrument(level = "debug", skip(self, body), fields(%method), err)]
+    pub async fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Response> {
+        let url = format!("{}{path}", self.base);
+        let build = |token: &str| {
+            let mut req = self.client.request(method.clone(), &url).bearer_auth(token);
+            for (name, value) in self.headers {
+                req = req.header(*name, *value);
+            }
+            match body {
+                Some(body) => req.json(body),
+                None => req,
+            }
+        };
+        let started = Instant::now();
+        let current = self.token.get().await?;
+        let mut resp = build(&current).send().await?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            info!("retrying with a fresh token because the forge answered 401");
+            self.token.invalidate(&current).await;
+            resp = build(&self.token.get().await?).send().await?;
+        }
+        debug!(
+            status = resp.status().as_u16(),
+            ms = started.elapsed().as_millis() as u64,
+            "response"
+        );
+        check(resp).await
+    }
+
+    pub async fn get<T: DeserializeOwned>(&self, path: impl Into<String>) -> Result<T> {
+        let path = path.into();
+        self.send(Method::GET, &path, None)
+            .await?
+            .json()
+            .await
+            .with_context(|| format!("decoding {path}"))
+    }
 }
 
 /// Fail with the response body in the message, which is where forges explain what went wrong.
@@ -96,7 +155,7 @@ pub async fn check(resp: Response) -> Result<Response> {
     bail!("{status} from {url}: {body}")
 }
 
-pub fn client() -> Result<reqwest::Client> {
+fn client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent(concat!("forgelink/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(30))

@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use super::{Pane, ago, hm, scroll_key};
-use crate::app::AppState;
+use crate::app::{AppState, Deferred};
 use crate::model::{Comment, MergeState, PipelineState, Role};
 use crate::ui::{Command, theme};
 
@@ -204,23 +204,31 @@ impl Pane for Detail {
         }
 
         lines.push(Line::default());
-        let today = state.tracking.today_for(&item.task_description());
         let mut time = vec![
             Span::styled(format!("{:<10}", "time"), theme::DIM),
-            Span::raw(format!("{} today", hm(today))),
+            Span::raw(format!("{} today", hm(state.tracking.today_for(item)))),
         ];
-        if let Some(active) = state
+        if let Some(running) = state
             .tracking
-            .active
+            .running
             .as_ref()
             .filter(|_| state.is_tracking(item))
         {
             time.push(Span::styled(
-                format!("  ⏱ running {}", hm(Local::now() - active.since)),
+                format!("  ⏱ running {}", hm(running.duration())),
                 theme::TRACKING,
             ));
         }
         lines.push(Line::from(time));
+        if let Some(Deferred::Reviewed(until)) = state.deferred(item, Local::now().date_naive()) {
+            lines.push(field(
+                "reviewed",
+                Span::styled(
+                    format!("hidden until {}", until.format("%a %d %b")),
+                    theme::DIM,
+                ),
+            ));
+        }
 
         lines.push(Line::default());
         lines.push(Line::styled(

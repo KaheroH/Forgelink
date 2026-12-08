@@ -11,9 +11,12 @@ ui/          views, panes, keys            ← drawing and input
 app.rs       state + background jobs       ← no drawing
 forge/       GitLab, GitHub over HTTP      ← I/O
 tracker/     task and timew CLIs           ← I/O
+store.rs     the state file                ← I/O
 model.rs     WorkItem and friends          ← plain data
-next_steps.rs  rules over WorkItem         ← pure functions
+next_steps.rs, sort.rs, review.rs          ← pure functions
 ```
+
+`trace.rs` sits beside every layer: the log file, and the trace ID each key press carries into background jobs and child processes.
 
 Why bother? Because the bottom two layers are where the interesting logic lives, and keeping them free of I/O is what makes them testable. `cargo test -p forgelink-reference` runs in milliseconds and covers next-step rules, item merging, Timewarrior parsing and layout-tree surgery, none of which needs a network or a terminal.
 
@@ -22,11 +25,11 @@ Why bother? Because the bottom two layers are where the interesting logic lives,
 1. `model.rs` – `WorkItem` is the one shape every forge produces. Note that `RemoteId` keeps forge-specific ids opaque: GitLab puts a numeric project id there, GitHub puts `owner/repo`, and only the forge that wrote it ever reads it back.
 2. `next_steps.rs` and `sort.rs` – `next_steps.rs` is a single `suggest(&WorkItem) -> Vec<NextStep>`. This is the most personal file in the app, so change the rules to match how you actually work. `sort.rs` is its sibling: a primary key plus a tie-breaking chain over the rest, and the label → priority mapping.
 3. `forge/mod.rs`, then `gitlab.rs` – the `Forge` trait and one implementation. `github.rs` is the same idea against a different API, and comparing the two shows what the trait is abstracting.
-4. `tracker/` – shelling out to `task` and `timew`. Both have stable JSON exports, which beats parsing their reports.
+4. `tracker/` – shelling out to `task` and `timew`. Both have stable JSON exports, which beats parsing their reports. Timewarrior is the source of truth for time, and `tracker::belongs_to` is the one rule tying an interval to an item.
 5. `app.rs` – state, and the `Msg` channel background jobs report on.
 6. `ui/layout.rs` – the pane tree. Small, pure, and tested.
 7. `ui/view.rs` and `ui/panes/` – a view owns a tree and its panes, and each pane is a `Pane` trait object.
-8. `ui/mod.rs` – the event loop, and the `Command` enum every key turns into.
+8. `ui/mod.rs` – the event loop, and the `Command` enum every key turns into. `ui/keys.rs` holds the global bindings and the count prefix, `ui/modal.rs` the popups.
 
 ## Decisions worth questioning in your own version
 
@@ -40,7 +43,11 @@ Panes get `&AppState`, never `&mut`. Shared state such as the selection and filt
 
 GitLab costs 2 extra requests per MR, because the list endpoint omits the pipeline and approvals. GraphQL would get everything in a single query. That's a good exercise, and it changes nothing above `forge/`.
 
-Data is never cached to disk, so startup always waits on the network. Persisting the last fetch (e.g. to `~/.cache/forgelink/`) and refreshing in the background would make startup instant.
+Tracking follows Timewarrior by watching its data directory with `notify` and re-reading after a 200 ms settle, rather than polling. The watcher calls back on its own thread, so it only sends a `Msg` and `App` decides what to do with it, the same as any background job.
+
+Reviews live in a state file instead of Taskwarrior. Reusing `wait` would have meant a task for every item glanced at, and `sync_dates` would fight it whenever the forge has a start date. A review records what the item looked like (its TODO, its pipeline, the time), so `review::Review::lapsed` can tell when it deserves another look.
+
+Forge data is never cached to disk, so startup always waits on the network. Persisting the last fetch (e.g. to `~/.cache/forgelink/`) and refreshing in the background would make startup instant.
 
 One Rust lesson from writing this: `tokio::try_join!(self.get(&format!(…)), …)` doesn't compile. The `String` is a temporary dropped at the end of the statement, but the future borrowing it lives until it's awaited. That's why `get` takes `impl Into<String>` and owns its path.
 
