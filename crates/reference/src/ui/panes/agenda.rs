@@ -73,8 +73,9 @@ impl Pane for Agenda {
             Some((key.to_string(), days[i]))
         };
         match action {
+            Action::Select => self.cursor.show_parent(&listing, state),
             // Open the highlighted task's day in the day pane.
-            Action::Select => {
+            Action::Right => {
                 let (_, day) = day_of(&mut self.cursor)?;
                 Some(Command::PlanDay(DayMove::On(day)))
             }
@@ -99,7 +100,8 @@ impl Pane for Agenda {
 
     fn hints(&self) -> &'static [Hint] {
         &[
-            (&[Action::Select], "show day"),
+            (&[Action::Select], "issue"),
+            (&[Action::Right], "show day"),
             (&[Action::ShiftEarlier, Action::ShiftLater], "move"),
             (&[Action::Grab, Action::Drop], "grab/drop"),
             (&[Action::ScheduleAt], "date"),

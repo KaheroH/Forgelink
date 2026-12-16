@@ -69,11 +69,15 @@ impl Pane for Backlog {
     }
 
     fn handle(&mut self, action: Action, state: &AppState) -> Option<Command> {
-        self.cursor.handle(action, &listing(state), state)
+        match action {
+            Action::Select => self.cursor.show_parent(&listing(state), state),
+            _ => self.cursor.handle(action, &listing(state), state),
+        }
     }
 
     fn hints(&self) -> &'static [Hint] {
         &[
+            (&[Action::Select], "issue"),
             (&[Action::BreakDown], "break down"),
             (&[Action::ScheduleAt], "date"),
             (&[Action::Grab], "grab"),

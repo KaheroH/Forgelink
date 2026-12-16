@@ -78,6 +78,8 @@ pub enum Command {
     /// Hide or show one forge's items, by its config name.
     ToggleForge(String),
     Help,
+    /// Pop up the selected task's parent: the issue or MR a chunk belongs to.
+    ShowParent,
     /// Step the log pane's day; 0 is today.
     LogDay(i64),
     /// Change the day the plan panes show.
@@ -437,6 +439,21 @@ impl Ui {
                 app.state.set_epic_filter(None);
             }
             Command::Help => self.modal = Some(Modal::Help),
+            Command::ShowParent => match app.state.selected_row() {
+                Some(row) => {
+                    let from = row.item.key().to_string();
+                    // Something with no parent is its own: an issue in the backlog, a plain task.
+                    let item = row
+                        .item
+                        .planning
+                        .parent
+                        .clone()
+                        .unwrap_or_else(|| from.clone());
+                    debug!(%from, parent = %item, "showing the parent");
+                    self.modal = Some(Modal::Parent { item, from });
+                }
+                None => app.state.notify("Nothing selected", true),
+            },
             Command::LogDay(days) => app.shift_day(days),
             Command::PlanDay(to) => app.move_plan_day(to),
             Command::SelectKey(key) => app.state.select(key),

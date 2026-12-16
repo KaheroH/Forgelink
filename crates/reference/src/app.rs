@@ -871,13 +871,23 @@ impl App {
         });
     }
 
+    /// Open the selected item's web page. A chunk has none of its own, so it opens its issue's.
     pub fn open_selected(&mut self) {
-        match self.selected_item() {
-            Some(item) if item.task_uuid().is_some() => self
-                .state
-                .notify("Taskwarrior tasks have no web page", true),
-            Some(item) => self.open_url(&item.url),
-            None => {}
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        let parent = item.planning.parent.clone();
+        match item.task_uuid() {
+            None => self.open_url(&item.url.clone()),
+            Some(_) => match parent.filter(|p| !p.starts_with(crate::model::TASK_URL)) {
+                Some(url) => {
+                    debug!(%url, "opening the chunk's issue, because a task has no page");
+                    self.open_url(&url)
+                }
+                None => self
+                    .state
+                    .notify("Taskwarrior tasks have no web page", true),
+            },
         }
     }
 

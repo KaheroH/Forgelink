@@ -98,6 +98,15 @@ impl Cursor {
         Some(Command::SelectKey(picks[self.pick].1.clone()))
     }
 
+    /// Enter on a highlighted task shows its parent. With nothing highlighted here, Enter does
+    /// nothing rather than opening whatever another pane selected.
+    pub fn show_parent(&mut self, listing: &Listing, state: &AppState) -> Option<Command> {
+        Some(match self.current(listing, state) {
+            Some(_) => Command::ShowParent,
+            None => Command::Redraw,
+        })
+    }
+
     /// The key of the highlighted row, when the selection is in this listing.
     pub fn current<'l>(&mut self, listing: &'l Listing, state: &AppState) -> Option<&'l str> {
         let at = self.sync(&listing.picks, state.selected.as_deref())?;

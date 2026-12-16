@@ -108,7 +108,11 @@ const HELP: &[(&[Action], &str)] = &[
         "plan: break the item into chunks ($EDITOR)",
     ),
     (&[Action::Delete], "plan: delete the task"),
-    (&[Action::Select], "agenda: show the day"),
+    (
+        &[Action::Select],
+        "plan: show the task's issue (Enter again opens it)",
+    ),
+    (&[Action::Right], "agenda: show the task's day"),
     (&[Action::Quit], "quit (^c too)"),
 ];
 

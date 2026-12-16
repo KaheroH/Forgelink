@@ -11,10 +11,11 @@ use ratatui::{
 
 use super::keys::help_entries;
 use super::layout::SplitDir;
-use super::panes::REGISTRY;
+use super::panes::{REGISTRY, chunk_lines};
 use super::{Command, Placement, theme};
 use crate::app::AppState;
 use crate::keys::Action;
+use crate::model::TASK_URL;
 use crate::plan::editor::format_estimate;
 
 pub enum Modal {
@@ -32,6 +33,11 @@ pub enum Modal {
         index: usize,
     },
     Help,
+    /// The parent of task `from` (or `from` itself, when it has none), keyed by URL.
+    Parent {
+        item: String,
+        from: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,6 +61,16 @@ impl Modal {
     pub fn handle(self, key: KeyEvent, state: &mut AppState) -> (Option<Modal>, Option<Command>) {
         match self {
             Modal::Help => (None, None),
+            Modal::Parent { item, from } => match key.code {
+                KeyCode::Esc => (None, None),
+                // A plain task's key isn't a web page; the popup says so and stays put.
+                _ if opens(&key, state) && item.starts_with(TASK_URL) => {
+                    (Some(Modal::Parent { item, from }), None)
+                }
+                _ if opens(&key, state) => (None, Some(Command::OpenUrl(item))),
+                _ if state.keys.action(&key) == Some(Action::Quit) => (None, None),
+                _ => (Some(Modal::Parent { item, from }), None),
+            },
             Modal::Confirm { then, .. } => {
                 let yes = matches!(key.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter);
                 (None, yes.then_some(then))
@@ -182,6 +198,16 @@ impl Modal {
                     rect,
                 );
             }
+            Modal::Parent { item, from } => {
+                let (title, lines) = parent_lines(item, from, state);
+                let rect = centered(area, 60, lines.len() as u16 + 2);
+                frame.render_widget(Clear, rect);
+                frame.render_widget(
+                    Paragraph::new(lines)
+                        .block(Block::bordered().title(title).border_style(theme::FOCUS)),
+                    rect,
+                );
+            }
             Modal::Help => {
                 let lines: Vec<Line> = help_entries(&state.keys)
                     .into_iter()
@@ -229,6 +255,70 @@ fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
         InputPurpose::ReviewUntil => Some(Command::ReviewUntil(text.to_string())),
         InputPurpose::Filter | InputPurpose::Schedule | InputPurpose::Estimate => None,
     }
+}
+
+/// Enter, or whatever `open` is bound to (`o`).
+fn opens(key: &KeyEvent, state: &AppState) -> bool {
+    key.code == KeyCode::Enter || state.keys.action(key) == Some(Action::Open)
+}
+
+/// The popup's title and lines: the item, its chunks with `from` marked, and what Enter does.
+fn parent_lines(item: &str, from: &str, state: &AppState) -> (String, Vec<Line<'static>>) {
+    let field = |name: &str, value: Span<'static>| {
+        Line::from(vec![Span::styled(format!("{name:<9}"), theme::DIM), value])
+    };
+    let mut lines = vec![];
+    let title = match state.rows.iter().find(|r| r.item.key() == item) {
+        Some(row) => {
+            let i = &row.item;
+            lines.push(Line::from(vec![
+                Span::styled(i.kind.badge(), theme::kind(i.kind)),
+                Span::styled(format!(" {} ", i.reference), theme::DIM),
+                Span::styled(i.title.clone(), Style::new().add_modifier(Modifier::BOLD)),
+            ]));
+            lines.push(Line::default());
+            lines.push(field("project", Span::raw(i.project.clone())));
+            lines.push(field("state", Span::raw(i.state.clone())));
+            if let Some(due) = i.due_date {
+                let text = due.format("%a %d %b").to_string();
+                lines.push(field("due", Span::styled(text, theme::due(due))));
+            }
+            if !i.labels.is_empty() {
+                lines.push(field("labels", Span::raw(i.labels.join(", "))));
+            }
+            lines.extend(chunk_lines(i, state, Some(from)));
+            if item == from {
+                format!(" {} ", i.reference)
+            } else {
+                format!(" Parent: {} ", i.reference)
+            }
+        }
+        None => {
+            lines.push(Line::styled(
+                "Not on your list any more – closed, or assigned to someone else",
+                theme::WARN,
+            ));
+            " Parent ".to_string()
+        }
+    };
+    lines.push(Line::default());
+    lines.push(if item.starts_with(TASK_URL) {
+        Line::from(vec![
+            Span::styled("Esc", theme::KEY),
+            Span::styled(" closes · a plain task has no web page", theme::DIM),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(
+                format!("Enter {}", state.keys.label(Action::Open)),
+                theme::KEY,
+            ),
+            Span::styled(format!(" opens {} · ", item), theme::DIM),
+            Span::styled("Esc", theme::KEY),
+            Span::styled(" closes", theme::DIM),
+        ])
+    });
+    (title, lines)
 }
 
 fn centered(area: Rect, percent_width: u16, height: u16) -> Rect {

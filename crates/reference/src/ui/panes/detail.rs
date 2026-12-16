@@ -113,7 +113,12 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
 }
 
 /// For an issue or MR: its chunks, open ones by day, then the finished ones.
-fn chunk_lines(item: &WorkItem, state: &AppState) -> Vec<Line<'static>> {
+/// `item`'s chunks: open ones by day, then unplanned, then finished. `current` gets a marker.
+pub(crate) fn chunk_lines(
+    item: &WorkItem,
+    state: &AppState,
+    current: Option<&str>,
+) -> Vec<Line<'static>> {
     let mut chunks: Vec<&WorkItem> = state
         .rows
         .iter()
@@ -133,6 +138,7 @@ fn chunk_lines(item: &WorkItem, state: &AppState) -> Vec<Line<'static>> {
         ),
     ];
     for c in chunks {
+        let this_one = current == Some(c.key());
         let text = chunk_text(&item.reference, &c.title).to_string();
         let estimate = c
             .planning
@@ -152,6 +158,10 @@ fn chunk_lines(item: &WorkItem, state: &AppState) -> Vec<Line<'static>> {
                 Span::raw(text),
                 Span::styled(estimate, theme::DIM),
             ])
+        };
+        let line = match this_one {
+            true => line.patch_style(theme::ACCENT),
+            false => line,
         };
         lines.push(line);
     }
@@ -235,7 +245,7 @@ impl Pane for Detail {
             lines.push(field("epic", epic));
         }
 
-        lines.extend(chunk_lines(item, state));
+        lines.extend(chunk_lines(item, state, None));
 
         if let Some(mr) = &item.mr {
             lines.push(Line::default());

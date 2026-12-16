@@ -7,6 +7,7 @@ mod agenda;
 mod backlog;
 mod day;
 mod detail;
+pub(crate) use detail::chunk_lines;
 mod epics;
 mod forges;
 mod items;

@@ -100,6 +100,7 @@ impl Pane for Day {
             Action::Left => return Some(Command::PlanDay(DayMove::Step(-1))),
             Action::Right => return Some(Command::PlanDay(DayMove::Step(1))),
             Action::Drop => {}
+            Action::Select => return self.cursor.show_parent(&listing(state), state),
             _ => return self.cursor.handle(action, &listing(state), state),
         }
         // Drop after the highlighted task, like vim's `p`. Positions count the day's own
@@ -126,6 +127,7 @@ impl Pane for Day {
     fn hints(&self) -> &'static [Hint] {
         &[
             (&[Action::Left, Action::Right], "day"),
+            (&[Action::Select], "issue"),
             (&[Action::ShiftEarlier, Action::ShiftLater], "move"),
             (&[Action::MoveDown, Action::MoveUp], "reorder"),
             (&[Action::Grab, Action::Drop], "grab/drop"),
