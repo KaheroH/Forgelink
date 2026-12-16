@@ -1,0 +1,234 @@
+//! What the plan panes share: a cursor over the rows they list, and how a task looks in a list.
+//!
+//! The plan panes don't keep a selection of their own. They highlight whatever row the app has
+//! selected, so picking a task in the day pane shows it in the detail pane, and picking one in
+//! the items pane highlights it on its day. A row can be listed twice (a task on its day and
+//! again where it's due), so the cursor remembers which line it's on and only goes looking when
+//! the selection changes under it.
+
+use chrono::{Duration, Local, NaiveDate};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::Paragraph,
+};
+
+use crate::app::{AppState, Row};
+use crate::keys::Action;
+use crate::plan::editor::{chunk_text, format_estimate};
+use crate::plan::{Entry, Plan};
+use crate::ui::{Command, theme};
+
+pub fn today() -> NaiveDate {
+    Local::now().date_naive()
+}
+
+pub fn plan(state: &AppState) -> Plan<'_> {
+    Plan::build(&state.rows, today(), &state.plan)
+}
+
+/// Lines to draw, and which of them can be selected.
+#[derive(Default)]
+pub struct Listing {
+    pub lines: Vec<Line<'static>>,
+    /// `(line index, row key)` in display order.
+    pub picks: Vec<(usize, String)>,
+}
+
+impl Listing {
+    pub fn push(&mut self, line: Line<'static>) {
+        self.lines.push(line);
+    }
+
+    pub fn pick(&mut self, line: Line<'static>, key: &str) {
+        self.picks.push((self.lines.len(), key.to_string()));
+        self.lines.push(line);
+    }
+}
+
+#[derive(Default)]
+pub struct Cursor {
+    pick: usize,
+    offset: u16,
+}
+
+impl Cursor {
+    /// The pick that shows the app's selection, if this listing has it.
+    fn sync(&mut self, picks: &[(usize, String)], selected: Option<&str>) -> Option<usize> {
+        let selected = selected?;
+        if picks.get(self.pick).is_some_and(|(_, k)| k == selected) {
+            return Some(self.pick);
+        }
+        let found = picks.iter().position(|(_, k)| k == selected)?;
+        self.pick = found;
+        Some(found)
+    }
+
+    /// Movement keys select the next row in this listing. When the selection isn't in it yet,
+    /// the first press selects the row under the cursor instead of moving.
+    pub fn handle(
+        &mut self,
+        action: Action,
+        listing: &Listing,
+        state: &AppState,
+    ) -> Option<Command> {
+        let delta: isize = match action {
+            Action::Down => 1,
+            Action::Up => -1,
+            Action::PageDown => 10,
+            Action::PageUp => -10,
+            Action::Top => isize::MIN,
+            Action::Bottom => isize::MAX,
+            _ => return None,
+        };
+        let picks = &listing.picks;
+        if picks.is_empty() {
+            return Some(Command::Redraw);
+        }
+        let last = picks.len() - 1;
+        self.pick = match self.sync(picks, state.selected.as_deref()) {
+            Some(at) => at.saturating_add_signed(delta).min(last),
+            None if delta == isize::MIN => 0,
+            None if delta == isize::MAX => last,
+            None => self.pick.min(last),
+        };
+        Some(Command::SelectKey(picks[self.pick].1.clone()))
+    }
+
+    /// The key of the highlighted row, when the selection is in this listing.
+    pub fn current<'l>(&mut self, listing: &'l Listing, state: &AppState) -> Option<&'l str> {
+        let at = self.sync(&listing.picks, state.selected.as_deref())?;
+        Some(&listing.picks[at].1)
+    }
+
+    pub fn render(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        mut listing: Listing,
+        state: &AppState,
+    ) {
+        if let Some(at) = self.sync(&listing.picks, state.selected.as_deref()) {
+            let line = listing.picks[at].0;
+            let highlighted = std::mem::take(&mut listing.lines[line]);
+            listing.lines[line] =
+                highlighted.patch_style(Style::new().add_modifier(Modifier::REVERSED));
+            // Scroll just enough to keep the highlighted line in view.
+            let line = line as u16;
+            if line < self.offset {
+                self.offset = line;
+            } else if line >= self.offset + area.height {
+                self.offset = line + 1 - area.height;
+            }
+        }
+        let max = (listing.lines.len() as u16).saturating_sub(area.height);
+        self.offset = self.offset.min(max);
+        frame.render_widget(Paragraph::new(listing.lines).scroll((self.offset, 0)), area);
+    }
+}
+
+/// `3h`, `1h30m`, and `0h` rather than `0m` for an empty day.
+pub fn load(d: Duration) -> String {
+    if d.is_zero() {
+        "0h".into()
+    } else {
+        format_estimate(d)
+    }
+}
+
+/// `Thu 17`
+pub fn short_day(day: NaiveDate) -> String {
+    day.format("%a %d").to_string()
+}
+
+fn marker(row: &Row, state: &AppState) -> Span<'static> {
+    if state.grabbed.iter().any(|k| k == row.item.key()) {
+        Span::styled("◆ ", theme::ACCENT)
+    } else if state.is_tracking(&row.item) {
+        Span::styled("⏱ ", theme::TRACKING)
+    } else {
+        Span::raw("  ")
+    }
+}
+
+/// A task to do: its parent's reference, its own text, the estimate, and the deadline if it
+/// has one. Late tasks say so in red.
+pub fn entry_line(e: &Entry, state: &AppState) -> Line<'static> {
+    let item = &e.row.item;
+    let mut spans = vec![marker(e.row, state)];
+    let text = match e.parent {
+        Some(parent) => {
+            spans.push(Span::styled(
+                format!("{} ", parent.item.reference),
+                theme::DIM,
+            ));
+            chunk_text(&parent.item.reference, &item.title)
+        }
+        None => &item.title,
+    };
+    spans.push(Span::raw(text.to_string()));
+    spans.push(Span::styled(
+        format!(" ~{}", format_estimate(e.estimate)),
+        theme::DIM,
+    ));
+    // A deadline on the very day the task is planned says nothing new – with nothing
+    // scheduled, `due` is the do-date.
+    if let Some(deadline) = e
+        .deadline
+        .filter(|d| e.late() || Some(*d) != item.do_date())
+    {
+        let badge = if e.late() {
+            Span::styled(format!("  late: due {}", short_day(deadline)), theme::BAD)
+        } else {
+            Span::styled(
+                format!("  due {}", short_day(deadline)),
+                theme::due(deadline),
+            )
+        };
+        spans.push(badge);
+    }
+    Line::from(spans)
+}
+
+/// A finished task, dimmed.
+pub fn done_line(e: &Entry) -> Line<'static> {
+    let item = &e.row.item;
+    let text = match e.parent {
+        Some(parent) => format!(
+            "{} {}",
+            parent.item.reference,
+            chunk_text(&parent.item.reference, &item.title)
+        ),
+        None => item.title.clone(),
+    };
+    Line::styled(
+        format!("✓ {text} ~{}", format_estimate(e.estimate)),
+        theme::DIM,
+    )
+}
+
+/// Something due on a day it isn't planned for.
+pub fn deadline_line(row: &Row, state: &AppState) -> Line<'static> {
+    Line::from(vec![
+        marker(row, state),
+        Span::styled("⚑ due ", theme::WARN),
+        Span::styled(format!("{} ", row.item.reference), theme::DIM),
+        Span::raw(row.item.title.clone()),
+    ])
+}
+
+pub fn heading(text: impl Into<String>, style: Style) -> Line<'static> {
+    Line::styled(text.into(), style.add_modifier(Modifier::BOLD))
+}
+
+/// The key bound to `action`, or the action's name when nothing is.
+pub fn key(state: &AppState, action: Action) -> String {
+    let label = state.keys.label(action);
+    if label.is_empty() {
+        action.name().to_string()
+    } else {
+        label
+    }
+}
