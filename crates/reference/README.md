@@ -13,8 +13,10 @@ forge/       GitLab, GitHub over HTTP      ← I/O
 tracker/     task and timew CLIs           ← I/O
 store.rs     the state file                ← I/O
 model.rs     WorkItem and friends          ← plain data
-next_steps.rs, plan.rs  rules over items  ← pure functions
+next_steps.rs, sort.rs, review.rs, plan.rs  ← pure functions
 ```
+
+`trace.rs` sits beside every layer: the log file, and the trace ID each key press carries into background jobs and child processes.
 
 Why bother? Because the bottom two layers are where the interesting logic lives, and keeping them free of I/O is what makes them testable. `cargo test -p forgelink-reference` runs in milliseconds and covers next-step rules, the planning rules and breakdown format, item merging, Timewarrior parsing and layout-tree surgery, none of which needs a network or a terminal.
 
@@ -24,11 +26,11 @@ Why bother? Because the bottom two layers are where the interesting logic lives,
 2. `next_steps.rs` and `sort.rs` – `next_steps.rs` is a single `suggest(&WorkItem) -> Vec<NextStep>`. This is the most personal file in the app, so change the rules to match how you actually work. `sort.rs` is its sibling: a primary key plus a tie-breaking chain over the rest, and the label → priority mapping.
 3. `plan.rs`, then `plan/editor.rs` – the planning rules. `Plan::build` takes every row and today's date and sorts tasks into carried over, days, deadlines and the backlog, and `shift`, `place` and `reorder` work out what a move writes, without writing it. `planorder` values are midpoints between neighbours, so a move touches one task until the gaps run out and the day is renumbered. `editor.rs` turns a parent's chunks into the text `b` opens in `$EDITOR` and parses the saved file back into creates, edits and deletes.
 4. `forge/mod.rs`, then `gitlab.rs` – the `Forge` trait and one implementation. `github.rs` is the same idea against a different API, and comparing the two shows what the trait is abstracting.
-5. `tracker/` – shelling out to `task` and `timew`. Both have stable JSON exports, which beats parsing their reports.
+5. `tracker/` – shelling out to `task` and `timew`. Both have stable JSON exports, which beats parsing their reports. Timewarrior is the source of truth for time, and `tracker::belongs_to` is the one rule tying an interval to an item.
 6. `app.rs`, then `app/planning.rs` – state, and the `Msg` channel background jobs report on. Plan moves change `rows` straight away, so the panes redraw before Taskwarrior has answered, then queue the write. Writes go through one queue, in order, because two `task modify` calls racing on one task can land in either order. Once the queue drains, only the Taskwarrior source is fetched again, which confirms the changes or takes back a failed one. Fetching between two writes would briefly undo the second one on screen, which is why it waits.
 7. `ui/layout.rs` – the pane tree. Small, pure, and tested. A child is either weighted or a fixed `size`, which is how the week strip stays six rows tall.
 8. `ui/view.rs` and `ui/panes/` – a view owns a tree and its panes, and each pane is a `Pane` trait object.
-9. `keys.rs`, then `ui/mod.rs` – the keymap that turns keys into `Action`s, the event loop, and the `Command` enum every action turns into.
+9. `keys.rs`, then `ui/mod.rs` – the keymap that turns keys into `Action`s, the event loop, and the `Command` enum every action turns into. `ui/keys.rs` says what an action means when no pane claims it and handles the count prefix, and `ui/modal.rs` holds the popups.
 
 ## Decisions worth questioning in your own version
 
@@ -44,7 +46,7 @@ GitLab costs 2 extra requests per MR, because the list endpoint omits the pipeli
 
 Tracking follows Timewarrior by watching its data directory with `notify` and re-reading after a 200 ms settle, rather than polling. The watcher calls back on its own thread, so it only sends a `Msg` and `App` decides what to do with it, the same as any background job.
 
-Reviews live in a state file instead of Taskwarrior. Reusing `wait` would have meant a task for every item glanced at, and `sync_dates` would fight it whenever the forge has a start date. A review records what the item looked like (its TODO, its pipeline, the time), so `review::Review::lapsed` can tell when it deserves another look.
+Reviews live in a state file instead of Taskwarrior. Reusing `wait` would have meant a task for every item glanced at, and `sync_dates` would fight it whenever the forge has a start date. A review records what the item looked like (its pipeline, the time), so `review::Review::lapsed` can tell when it deserves another look.
 
 Forge data is never cached to disk, so startup always waits on the network. Persisting the last fetch (e.g. to `~/.cache/forgelink/`) and refreshing in the background would make startup instant.
 

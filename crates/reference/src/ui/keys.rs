@@ -1,70 +1,189 @@
-//! Global key bindings, the count prefix, and the help text that lists them.
+//! What actions mean when no pane claims them, the count prefix, and the `?` and footer text
+//! built from the keymap.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::Command;
+use super::layout::Toward;
+use super::{Command, panes};
+use crate::app::DayMove;
+use crate::keys::{Action, Keymap};
 
-/// Shown by `?`. Keep in step with `global_key`, the panes' own keys and the Ctrl-w handler.
-pub const KEYS: &[(&str, &str)] = &[
-    ("j/k ↑/↓ g/G", "move / scroll (a count repeats: 5j)"),
-    ("Tab / S-Tab", "focus next / previous pane"),
-    ("M-1..9  [ ]", "go to view / previous, next view"),
-    ("s", "start or stop tracking the item"),
-    ("S", "stop whatever is being tracked"),
-    ("a", "annotate: note what you did"),
-    ("R", "reviewed: hide until tomorrow, or unhide"),
-    ("3R / 0R", "hide for 3 days / until a date you type"),
-    ("o  Enter", "open in browser"),
-    ("c", "comment (opens $EDITOR)"),
-    ("A / U", "approve / unapprove MR"),
-    ("M", "merge MR"),
-    ("d", "mark TODO done / task done"),
-    ("< / >", "tables: sort by the previous / next key"),
-    ("I", "tables: invert the sort"),
-    ("T", "items: group by type (TODOs, MRs, issues, tasks)"),
-    ("H", "tables: show or hide column headers"),
-    ("Space", "forges: hide or show that forge's items"),
-    ("/", "filter items"),
-    ("Esc", "clear the filter and epic narrowing"),
-    ("W", "show or hide waiting and reviewed items"),
-    ("Enter", "epics: narrow items to the epic"),
-    ("r", "refresh everything"),
-    ("h/l t", "log: previous/next day, today"),
+/// Shown by `?`, with each action's keys filled in from the keymap.
+const HELP: &[(&[Action], &str)] = &[
+    (
+        &[Action::Left, Action::Down, Action::Up, Action::Right],
+        "move / scroll (arrows too)",
+    ),
+    (
+        &[Action::Top, Action::Bottom],
+        "top / bottom (Home, End too)",
+    ),
+    (
+        &[Action::FocusNext, Action::FocusPrev],
+        "focus next / previous pane",
+    ),
+    (
+        &[
+            Action::FocusLeft,
+            Action::FocusDown,
+            Action::FocusUp,
+            Action::FocusRight,
+        ],
+        "focus the pane left / below / above / right",
+    ),
+    (
+        &[Action::PrevView, Action::NextView],
+        "previous / next view (M-1..9 go to one)",
+    ),
+    (&[Action::Track], "start or stop tracking the item"),
+    (&[Action::StopTracking], "stop whatever is being tracked"),
+    (&[Action::Annotate], "annotate: note what you did"),
+    (
+        &[Action::Review],
+        "reviewed: hide till tomorrow (3R: 3 days, 0R: a date)",
+    ),
+    (&[Action::Open, Action::Select], "open in browser"),
+    (&[Action::Comment], "comment (opens $EDITOR)"),
+    (
+        &[Action::Approve, Action::Unapprove],
+        "approve / unapprove MR",
+    ),
+    (&[Action::Merge], "merge MR"),
+    (&[Action::MarkDone], "mark task done"),
+    (
+        &[Action::SortPrev, Action::SortNext],
+        "tables: sort by the previous / next key",
+    ),
+    (&[Action::SortInvert], "tables: invert the sort"),
+    (
+        &[Action::ToggleHeaders],
+        "tables: show or hide column headers",
+    ),
+    (
+        &[Action::GroupByType],
+        "items: group by type (MRs, issues, tasks)",
+    ),
+    (&[Action::Filter], "filter items"),
+    (
+        &[Action::ClearFilters],
+        "clear the filter and epic narrowing",
+    ),
+    (
+        &[Action::ToggleWaiting],
+        "show or hide waiting and reviewed items",
+    ),
+    (
+        &[Action::HideForge],
+        "forges: hide or show that forge's items",
+    ),
+    (
+        &[Action::ToggleChunks],
+        "items: list chunks on their own, or fold them",
+    ),
+    (&[Action::Select], "epics: narrow items to the epic"),
+    (&[Action::Refresh], "refresh everything"),
+    (
+        &[Action::Left, Action::Right, Action::Today],
+        "plan, log: previous / next day, today",
+    ),
+    (
+        &[Action::ShiftEarlier, Action::ShiftLater],
+        "plan: move the task a working day earlier / later",
+    ),
+    (
+        &[Action::MoveDown, Action::MoveUp],
+        "plan: move the task down / up its day",
+    ),
+    (
+        &[Action::Grab, Action::Drop],
+        "plan: pick up or put back / drop after the cursor",
+    ),
+    (
+        &[Action::ScheduleAt],
+        "plan: schedule for a date (fri, eow; empty unschedules)",
+    ),
+    (&[Action::Estimate], "plan: set the estimate (2h, 90m)"),
+    (
+        &[Action::BreakDown],
+        "plan: break the item into chunks ($EDITOR)",
+    ),
+    (&[Action::Delete], "plan: delete the task"),
+    (&[Action::Select], "agenda: show the day"),
+    (&[Action::Quit], "quit (^c too)"),
+];
+
+/// Not in the keymap: counts and the window chord are the same everywhere.
+const WINDOW_HELP: &[(&str, &str)] = &[
+    ("0-9", "count for the next key (5n moves 5)"),
     ("^w v / ^w s", "split pane side by side / stacked"),
     ("^w c", "close pane"),
     ("^w n / ^w x", "new view / close view"),
     ("^w w", "focus next pane"),
-    ("q  ^c", "quit"),
 ];
 
-pub fn global_key(key: KeyEvent) -> Option<Command> {
-    if key.modifiers.contains(KeyModifiers::ALT) {
-        return match key.code {
-            KeyCode::Char(c @ '1'..='9') => Some(Command::GotoView(c as usize - '1' as usize)),
-            _ => None,
-        };
-    }
-    Some(match key.code {
-        KeyCode::Char('q') => Command::Quit,
-        KeyCode::Char('r') => Command::Refresh,
-        KeyCode::Char('s') => Command::ToggleTracking,
-        KeyCode::Char('S') => Command::StopTracking,
-        KeyCode::Char('a') => Command::Annotate,
-        KeyCode::Char('R') => Command::Review(None),
-        KeyCode::Char('o') | KeyCode::Enter => Command::Open,
-        KeyCode::Char('c') => Command::Comment,
-        KeyCode::Char('A') => Command::Approve,
-        KeyCode::Char('U') => Command::Unapprove,
-        KeyCode::Char('M') => Command::Merge,
-        KeyCode::Char('d') => Command::ClearTodo,
-        KeyCode::Char('/') => Command::Filter,
-        KeyCode::Esc => Command::ClearFilters,
-        KeyCode::Char('W') => Command::ToggleDeferred,
-        KeyCode::Char('?') => Command::Help,
-        KeyCode::Tab => Command::FocusNext,
-        KeyCode::BackTab => Command::FocusPrev,
-        KeyCode::Char('[') => Command::CycleView(-1),
-        KeyCode::Char(']') => Command::CycleView(1),
+/// The `?` screen's lines as `(keys, what)`. Unbound actions drop out.
+pub fn help_entries(keys: &Keymap) -> Vec<(String, &'static str)> {
+    HELP.iter()
+        .map(|(actions, what)| (keys.labels(actions), *what))
+        .filter(|(label, _)| !label.is_empty())
+        .chain(WINDOW_HELP.iter().map(|(k, what)| (k.to_string(), *what)))
+        .collect()
+}
+
+/// The footer's hints for a pane as `(keys, what)`, then the ones every pane shows.
+pub fn footer_entries(keys: &Keymap, hints: &[panes::Hint]) -> Vec<(String, &'static str)> {
+    let always: &[panes::Hint] = &[(&[Action::FocusNext], "pane"), (&[Action::Help], "help")];
+    hints
+        .iter()
+        .chain(always)
+        .map(|(actions, what)| (keys.labels(actions), *what))
+        .filter(|(label, _)| !label.is_empty())
+        .chain([("^w".to_string(), "window")])
+        .collect()
+}
+
+/// What an action means when the focused pane leaves it alone.
+pub fn global(action: Action) -> Option<Command> {
+    Some(match action {
+        Action::Quit => Command::Quit,
+        Action::Refresh => Command::Refresh,
+        Action::Track => Command::ToggleTracking,
+        Action::StopTracking => Command::StopTracking,
+        Action::Annotate => Command::Annotate,
+        Action::Open | Action::Select => Command::Open,
+        Action::Comment => Command::Comment,
+        Action::Approve => Command::Approve,
+        Action::Unapprove => Command::Unapprove,
+        Action::Merge => Command::Merge,
+        Action::MarkDone => Command::MarkDone,
+        Action::Filter => Command::Filter,
+        Action::ClearFilters => Command::ClearFilters,
+        Action::ToggleWaiting => Command::ToggleDeferred,
+        Action::Review => Command::Review(None),
+        Action::ToggleChunks => Command::ToggleChunks,
+        Action::Help => Command::Help,
+        Action::FocusNext => Command::FocusNext,
+        Action::FocusPrev => Command::FocusPrev,
+        Action::FocusLeft => Command::FocusToward(Toward::Left),
+        Action::FocusDown => Command::FocusToward(Toward::Down),
+        Action::FocusUp => Command::FocusToward(Toward::Up),
+        Action::FocusRight => Command::FocusToward(Toward::Right),
+        Action::PrevView => Command::CycleView(-1),
+        Action::NextView => Command::CycleView(1),
+        Action::Today => Command::PlanDay(DayMove::Today),
+        Action::ShiftEarlier => Command::Shift(-1),
+        Action::ShiftLater => Command::Shift(1),
+        Action::MoveDown => Command::Reorder(1),
+        Action::MoveUp => Command::Reorder(-1),
+        Action::Grab => Command::Grab,
+        Action::Drop => Command::Drop {
+            day: None,
+            at: None,
+        },
+        Action::ScheduleAt => Command::ScheduleAt,
+        Action::Estimate => Command::Estimate,
+        Action::BreakDown => Command::BreakDown,
+        Action::Delete => Command::Delete,
         _ => return None,
     })
 }
@@ -95,7 +214,17 @@ pub fn with_count(cmd: Command, count: Option<u32>) -> Command {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
+    use crate::keys::Binding;
+
+    fn find(entries: &[(String, &str)], what: &str) -> Option<String> {
+        entries
+            .iter()
+            .find(|(_, w)| *w == what)
+            .map(|(k, _)| k.clone())
+    }
 
     #[test]
     fn counts_feed_review_and_movement_only() {
@@ -119,13 +248,50 @@ mod tests {
     }
 
     #[test]
-    fn alt_digits_switch_views_and_bare_digits_count() {
-        let alt = KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT);
-        assert!(matches!(global_key(alt), Some(Command::GotoView(1))));
-        assert_eq!(count_digit(alt), None);
+    fn bare_digits_count_and_modified_ones_do_not() {
         assert_eq!(
             count_digit(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE)),
             Some(2)
         );
+        let alt = KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT);
+        assert_eq!(count_digit(alt), None);
+    }
+
+    #[test]
+    fn help_and_footer_show_whatever_is_bound() {
+        let defaults = Keymap::default();
+        let help = help_entries(&defaults);
+        assert_eq!(
+            find(&help, "move / scroll (arrows too)").as_deref(),
+            Some("h/n/e/i")
+        );
+        assert_eq!(find(&help, "tables: invert the sort").as_deref(), Some("="));
+        assert_eq!(find(&help, "close pane").as_deref(), Some("^w c"));
+
+        let hints: &[panes::Hint] = &[(&[Action::Down, Action::Up], "scroll")];
+        let footer = footer_entries(&defaults, hints);
+        assert_eq!(
+            footer,
+            [
+                ("n/e".to_string(), "scroll"),
+                ("Tab".to_string(), "pane"),
+                ("?".to_string(), "help"),
+                ("^w".to_string(), "window"),
+            ]
+        );
+
+        let qwerty = Keymap::new(&HashMap::from([
+            (Action::Down, Binding::One("j".into())),
+            (Action::Up, Binding::One("k".into())),
+            (Action::Help, Binding::Many(vec![])),
+        ]))
+        .unwrap();
+        assert_eq!(
+            find(&help_entries(&qwerty), "move / scroll (arrows too)").as_deref(),
+            Some("h/j/k/i")
+        );
+        let footer = footer_entries(&qwerty, hints);
+        assert_eq!(find(&footer, "scroll").as_deref(), Some("j/k"));
+        assert_eq!(find(&footer, "help"), None, "unbound, so not offered");
     }
 }

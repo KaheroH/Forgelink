@@ -19,6 +19,7 @@ use crate::app::{AppState, Row};
 use crate::keys::Action;
 use crate::plan::editor::{chunk_text, format_estimate};
 use crate::plan::{Entry, Plan};
+use crate::ui::panes::hm;
 use crate::ui::{Command, theme};
 
 pub fn today() -> NaiveDate {
@@ -143,14 +144,61 @@ pub fn short_day(day: NaiveDate) -> String {
     day.format("%a %d").to_string()
 }
 
+/// Whether `row` comes from a hidden forge. Hidden rows stay on the plan, because the work is
+/// still scheduled, but they're drawn dimmed. A chunk counts as hidden when its issue's forge is.
+pub fn hidden(row: &Row, state: &AppState) -> bool {
+    from_hidden_forge(row, &state.rows, |forge| state.forge_hidden(forge))
+}
+
+fn from_hidden_forge(row: &Row, rows: &[Row], hidden: impl Fn(&str) -> bool) -> bool {
+    hidden(&row.item.forge)
+        || row
+            .item
+            .planning
+            .parent
+            .as_deref()
+            .and_then(|key| rows.iter().find(|r| r.item.key() == key))
+            .is_some_and(|parent| hidden(&parent.item.forge))
+}
+
+/// `line` with every span dimmed when `dim` is set, so colours like a red deadline go too.
+pub fn dim_if(line: Line<'static>, dim: bool) -> Line<'static> {
+    if !dim {
+        return line;
+    }
+    Line::from(
+        line.spans
+            .into_iter()
+            .map(|span| span.style(theme::DIM))
+            .collect::<Vec<_>>(),
+    )
+}
+
 fn marker(row: &Row, state: &AppState) -> Span<'static> {
+    let parent_tracked = row
+        .item
+        .planning
+        .parent
+        .as_deref()
+        .is_some_and(|key| state.tracked.as_deref() == Some(key));
     if state.grabbed.iter().any(|k| k == row.item.key()) {
         Span::styled("◆ ", theme::ACCENT)
     } else if state.is_tracking(&row.item) {
         Span::styled("⏱ ", theme::TRACKING)
+    } else if parent_tracked {
+        // Tracking the issue itself, from the Work view: its chunks are what it's made of.
+        Span::styled("⏱ ", theme::DIM)
     } else {
         Span::raw("  ")
     }
+}
+
+/// `  ⏱ 0:25` after the task being tracked.
+fn elapsed(row: &Row, state: &AppState) -> Option<Span<'static>> {
+    let running = state.tracking.running.as_ref()?;
+    state
+        .is_tracking(&row.item)
+        .then(|| Span::styled(format!("  ⏱ {}", hm(running.duration())), theme::TRACKING))
 }
 
 /// A task to do: its parent's reference, its own text, the estimate, and the deadline if it
@@ -168,11 +216,16 @@ pub fn entry_line(e: &Entry, state: &AppState) -> Line<'static> {
         }
         None => &item.title,
     };
-    spans.push(Span::raw(text.to_string()));
+    let tracking = state.is_tracking(item);
+    spans.push(match tracking {
+        true => Span::styled(text.to_string(), theme::TRACKING),
+        false => Span::raw(text.to_string()),
+    });
     spans.push(Span::styled(
         format!(" ~{}", format_estimate(e.estimate)),
         theme::DIM,
     ));
+    spans.extend(elapsed(e.row, state));
     // A deadline on the very day the task is planned says nothing new – with nothing
     // scheduled, `due` is the do-date.
     if let Some(deadline) = e
@@ -189,7 +242,7 @@ pub fn entry_line(e: &Entry, state: &AppState) -> Line<'static> {
         };
         spans.push(badge);
     }
-    Line::from(spans)
+    dim_if(Line::from(spans), hidden(e.row, state))
 }
 
 /// A finished task, dimmed.
@@ -211,12 +264,18 @@ pub fn done_line(e: &Entry) -> Line<'static> {
 
 /// Something due on a day it isn't planned for.
 pub fn deadline_line(row: &Row, state: &AppState) -> Line<'static> {
-    Line::from(vec![
+    let line = Line::from(vec![
         marker(row, state),
         Span::styled("⚑ due ", theme::WARN),
         Span::styled(format!("{} ", row.item.reference), theme::DIM),
         Span::raw(row.item.title.clone()),
     ])
+    .patch_style(if state.is_tracking(&row.item) {
+        theme::TRACKING
+    } else {
+        Style::new()
+    });
+    dim_if(line, hidden(row, state))
 }
 
 pub fn heading(text: impl Into<String>, style: Style) -> Line<'static> {
@@ -230,5 +289,43 @@ pub fn key(state: &AppState, action: Action) -> String {
         action.name().to_string()
     } else {
         label
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::sample;
+
+    fn row(url: &str, forge: &str, parent: Option<&str>) -> Row {
+        let mut item = sample(url);
+        item.forge = forge.into();
+        item.planning.parent = parent.map(Into::into);
+        Row {
+            item,
+            steps: vec![],
+            priority: None,
+        }
+    }
+
+    #[test]
+    fn a_chunk_is_hidden_with_its_issues_forge() {
+        let issue = row("https://github.com/o/r/issues/1", "github", None);
+        let chunk = row("task:1", "taskwarrior", Some(&issue.item.url));
+        let plain = row("task:2", "taskwarrior", None);
+        let rows = vec![issue, chunk, plain];
+        let github_hidden = |forge: &str| forge == "github";
+        assert!(from_hidden_forge(&rows[0], &rows, github_hidden));
+        assert!(from_hidden_forge(&rows[1], &rows, github_hidden));
+        assert!(!from_hidden_forge(&rows[2], &rows, github_hidden));
+        assert!(!from_hidden_forge(&rows[1], &rows, |_| false));
+    }
+
+    #[test]
+    fn dimming_replaces_every_colour() {
+        let line = Line::from(vec![Span::raw("a"), Span::styled("late", theme::BAD)]);
+        let dimmed = dim_if(line.clone(), true);
+        assert!(dimmed.spans.iter().all(|s| s.style == theme::DIM));
+        assert_eq!(dim_if(line.clone(), false), line);
     }
 }

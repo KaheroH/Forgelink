@@ -7,8 +7,8 @@
 //!
 //! The defaults suit classic Colemak: `h`/`n`/`e`/`i` sit where QWERTY's `h`/`j`/`k`/`l` do. A
 //! few keys aren't in the map, because they're positional or belong to a dialog: arrows,
-//! PageUp/PageDown and Home/End always navigate, `1`–`9` pick a view, `^c` quits, and `^w`
-//! starts a window command. Typing in an input box, and `y`/Enter/Esc in a confirmation, are
+//! PageUp/PageDown and Home/End always navigate, bare digits are a count for the next key (`3R`),
+//! `M-1`–`M-9` pick a view, `^c` quits, and `^w` starts a window command. Typing in an input box, and `y`/Enter/Esc in a confirmation, are
 //! never remapped either.
 
 use std::collections::{BTreeMap, HashMap};
@@ -47,9 +47,17 @@ pub enum Action {
     ClearFilters,
     ToggleWaiting,
     ToggleChunks,
+    /// Hide the item until tomorrow, or for a count of days (`3R`); `0R` asks for a date.
+    Review,
+    /// Forges pane: hide or show that forge's items everywhere.
+    HideForge,
     Help,
     FocusNext,
     FocusPrev,
+    FocusLeft,
+    FocusDown,
+    FocusUp,
+    FocusRight,
     PrevView,
     NextView,
     SortPrev,
@@ -110,9 +118,19 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::ClearFilters, &["Esc"]),
     (Action::ToggleWaiting, &["W"]),
     (Action::ToggleChunks, &["C"]),
+    (Action::Review, &["R"]),
+    (Action::HideForge, &["Space"]),
     (Action::Help, &["?"]),
     (Action::FocusNext, &["Tab"]),
     (Action::FocusPrev, &["S-Tab"]),
+    // A terminal sends C-i as Tab unless it speaks the kitty keyboard protocol (see `ui::run`),
+    // so elsewhere it moves to the next pane, which is often the one on the right anyway.
+    (Action::FocusLeft, &["C-h"]),
+    (Action::FocusDown, &["C-n"]),
+    (Action::FocusUp, &["C-e"]),
+    // A-Tab is what the WezTerm config forwards for C-i (as Ctrl-Alt-i), because a plain C-i
+    // reaches forgelink as Tab. Typed, Alt-Tab never gets past the window manager.
+    (Action::FocusRight, &["C-i", "A-Tab"]),
     (Action::PrevView, &["["]),
     (Action::NextView, &["]"]),
     (Action::SortPrev, &["<"]),
@@ -211,8 +229,11 @@ impl fmt::Display for Key {
 }
 
 /// Keys kept out of the map: `^c` and `^w` mean the same everywhere.
+/// Keys the UI handles before the keymap: `^c`, the `^w` chord, digits (a count), and Alt with
+/// a digit (a view).
 fn reserved(key: &Key) -> bool {
-    key.ctrl && matches!(key.code, KeyCode::Char('c' | 'w'))
+    let digit = matches!(key.code, KeyCode::Char('0'..='9'));
+    (key.ctrl && matches!(key.code, KeyCode::Char('c' | 'w'))) || (digit && !key.ctrl)
 }
 
 /// `[keys]` entries take one key or a list: `left = "h"` or `left = ["h", "C-b"]`.
@@ -370,32 +391,33 @@ mod tests {
             map.action(&press(KeyCode::Char('I'), KeyModifiers::SHIFT)),
             Some(Action::ShiftLater)
         );
+        // Ctrl is part of the key too: C-i is a different action from i and I.
         assert_eq!(
             map.action(&press(KeyCode::Char('i'), KeyModifiers::CONTROL)),
-            None
+            Some(Action::FocusRight)
         );
     }
 
     #[test]
     fn overrides_replace_and_unbind() {
         let overrides = HashMap::from([
-            (Action::Down, Binding::Many(vec!["j".into(), "C-n".into()])),
+            (Action::Down, Binding::Many(vec!["j".into(), "C-j".into()])),
             (Action::Up, Binding::One("k".into())),
             (Action::Delete, Binding::Many(vec![])),
         ]);
         let map = Keymap::new(&overrides).unwrap();
         assert_eq!(map.action(&key('j')), Some(Action::Down));
         assert_eq!(
-            map.action(&press(KeyCode::Char('n'), KeyModifiers::CONTROL)),
+            map.action(&press(KeyCode::Char('j'), KeyModifiers::CONTROL)),
             Some(Action::Down)
         );
         assert_eq!(map.action(&key('n')), None, "replaced, not added to");
         assert_eq!(map.action(&key('D')), None);
-        assert_eq!(map.label(Action::Down), "j/^n");
+        assert_eq!(map.label(Action::Down), "j/^j");
         assert_eq!(map.label(Action::Delete), "");
         assert_eq!(
             map.labels(&[Action::Down, Action::Delete, Action::Up]),
-            "j/^n/k"
+            "j/^j/k"
         );
     }
 
@@ -412,6 +434,13 @@ mod tests {
                 .to_string()
                 .contains("reserved")
         );
+
+        // Digits are a count, and Alt with one picks a view, before the keymap sees them.
+        for digit in ["3", "A-3"] {
+            let taken = HashMap::from([(Action::Review, Binding::One(digit.into()))]);
+            let err = Keymap::new(&taken).unwrap_err().to_string();
+            assert!(err.contains("reserved"), "{digit}: {err}");
+        }
 
         let bad = HashMap::from([(Action::Quit, Binding::One("Hyper".into()))]);
         let err = Keymap::new(&bad).unwrap_err().to_string();

@@ -15,8 +15,10 @@ mod keys;
 mod model;
 mod next_steps;
 mod plan;
+mod review;
 mod sort;
-mod telemetry;
+mod store;
+mod trace;
 mod tracker;
 mod ui;
 
@@ -73,25 +75,12 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let _log = telemetry::init()?;
-    tracing::info!(config = %path.display(), "loading config");
-    let cfg = config::load(&path)?;
-    let runtime = tokio::runtime::Runtime::new()?;
-
-    match cli.command {
-        Some(Cmd::List) => runtime.block_on(list(&cfg)),
-        _ => {
-            let mut app = {
-                let _startup = telemetry::action("startup").entered();
-                app::App::new(&cfg, runtime.handle().clone())?
-            };
-            let views = if cfg.views.is_empty() {
-                ui::default_views()
-            } else {
-                cfg.views.clone()
-            };
-            ui::run(&mut app, &views)
-        }
+    let _log = trace::init(&trace::log_path())?;
+    info!(version = env!("CARGO_PKG_VERSION"), config = %path.display(), "forgelink starting");
+    let result = run(cli.command, &path);
+    match &result {
+        Ok(()) => info!("forgelink exiting"),
+        Err(e) => error!(error = %format!("{e:#}"), "forgelink exiting with an error"),
     }
     result
 }

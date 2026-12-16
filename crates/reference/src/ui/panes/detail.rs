@@ -8,8 +8,7 @@ use ratatui::{
 };
 
 use super::{Pane, ago, hm, scroll_key};
-use crate::app::AppState;
-use crate::app::Row;
+use crate::app::{AppState, Deferred, Row};
 use crate::keys::Action;
 use crate::model::{Comment, MergeState, PipelineState, Role, WorkItem};
 use crate::plan::editor::{chunk_text, format_estimate};

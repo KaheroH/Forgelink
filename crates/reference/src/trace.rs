@@ -2,7 +2,7 @@
 //!
 //! Logs go to `~/.local/state/forgelink/forgelink.log`, never the terminal, which belongs to the
 //! TUI. `FORGELINK_LOG` takes an `EnvFilter` directive (`debug`, `forgelink=trace,reqwest=info`)
-//! and defaults to `info`.
+//! and defaults to `DEFAULT_FILTER`.
 //!
 //! Every key the UI acts on gets a fresh trace ID. It is a field on the span the command runs
 //! in, background jobs inherit it through `App::spawn`, and child processes (`task`, `timew`,
@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
+
+/// forgelink's own events at `debug`, so every `task`, `timew` and HTTP call is in the log, and
+/// libraries at `info`: reqwest and hyper at `debug` log connection-pool chatter on every request.
+/// Events are targeted by the binary's crate name (`forgelink`), not the package's.
+const DEFAULT_FILTER: &str = concat!("info,", env!("CARGO_CRATE_NAME"), "=debug");
 
 /// The variable child processes find the trace ID in.
 pub const ENV: &str = "FORGELINK_TRACE_ID";
@@ -42,12 +47,23 @@ pub fn init(path: &Path) -> Result<WorkerGuard> {
         .with_context(|| format!("opening {}", path.display()))?;
     let (writer, guard) = tracing_appender::non_blocking(file);
     let filter =
-        EnvFilter::try_from_env("FORGELINK_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+        EnvFilter::try_from_env("FORGELINK_LOG").unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(writer)
         .with_ansi(false)
         .init();
+
+    // A panic inside the TUI is otherwise only a message on a terminal that is being torn down.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        tracing::error!(
+            %panic,
+            backtrace = %std::backtrace::Backtrace::force_capture(),
+            "panicked"
+        );
+        previous(panic);
+    }));
     Ok(guard)
 }
 

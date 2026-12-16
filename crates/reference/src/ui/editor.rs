@@ -17,20 +17,37 @@ const MARKER: &str = "<!-- forgelink:";
 /// The text written, or `None` when the editor failed or the file was left empty.
 #[instrument(skip(terminal), err)]
 pub fn edit_text(terminal: &mut DefaultTerminal, header: &str) -> Result<Option<String>> {
+    let initial = format!(
+        "\n\n{MARKER} {header}\n     This block is removed. Save an empty file to cancel. -->\n"
+    );
+    let Some(text) = edit_file(terminal, &initial, ".md")? else {
+        return Ok(None);
+    };
+    let text = strip_marker(&text);
+    debug!(chars = text.len(), "editor closed");
+    Ok((!text.is_empty()).then_some(text))
+}
+
+/// Edit `initial` in a file ending in `suffix` and return what was saved, or `None` when the
+/// editor exits with an error (`:cq` in vim), which is how to back out.
+#[instrument(skip(terminal, initial), fields(bytes = initial.len()), err)]
+pub fn edit_file(
+    terminal: &mut DefaultTerminal,
+    initial: &str,
+    suffix: &str,
+) -> Result<Option<String>> {
     let mut file = tempfile::Builder::new()
         .prefix("forgelink-")
-        .suffix(".md")
+        .suffix(suffix)
         .tempfile()?;
-    writeln!(
-        file,
-        "\n\n{MARKER} {header}\n     This block is removed. Save an empty file to cancel. -->"
-    )?;
+    file.write_all(initial.as_bytes())?;
     file.flush()?;
 
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| "vi".into());
     debug!(editor, "handing the terminal to the editor");
+    super::term::release();
     disable_raw_mode()?;
     execute!(std::io::stdout(), LeaveAlternateScreen)?;
     // `sh -c` so EDITOR can carry arguments, e.g. `code --wait`.
@@ -42,16 +59,18 @@ pub fn edit_text(terminal: &mut DefaultTerminal, header: &str) -> Result<Option<
         .status();
     enable_raw_mode()?;
     execute!(std::io::stdout(), EnterAlternateScreen)?;
+    super::term::enhance();
     terminal.clear()?;
 
     let status = status?;
     if !status.success() {
-        debug!(code = status.code(), "editor failed, so nothing is sent");
+        debug!(
+            code = status.code(),
+            "editor failed, so its file is ignored"
+        );
         return Ok(None);
     }
-    let text = strip_marker(&std::fs::read_to_string(file.path())?);
-    debug!(chars = text.len(), "editor closed");
-    Ok((!text.is_empty()).then_some(text))
+    Ok(Some(std::fs::read_to_string(file.path())?))
 }
 
 /// The text minus the instructions block, trimmed.

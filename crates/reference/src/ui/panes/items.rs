@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use super::{Hint, Pane, TABLE_HINTS, ago, header, table_key};
-use crate::app::AppState;
+use crate::app::{AppState, Deferred};
 use crate::keys::Action;
 use crate::plan::{self, Progress};
 use crate::sort::ItemSort;
@@ -42,10 +42,26 @@ impl Pane for Items {
             }
             n => title.push_str(&format!(" · {n} chunks folded, {key} lists them")),
         }
-        match state.waiting() {
-            0 => {}
-            n if state.show_waiting => title.push_str(&format!(" · {n} waiting shown")),
-            n => title.push_str(&format!(" · {n} waiting, W shows")),
+        let deferred = match state.deferred_counts() {
+            (0, 0) => None,
+            (w, 0) => Some(format!("{w} waiting")),
+            (0, r) => Some(format!("{r} reviewed")),
+            (w, r) => Some(format!("{w} waiting, {r} reviewed")),
+        };
+        let key = state.keys.label(Action::ToggleWaiting);
+        match deferred {
+            None => {}
+            Some(d) if state.show_deferred => title.push_str(&format!(" · {d} shown")),
+            Some(d) => title.push_str(&format!(" · {d}, {key} shows")),
+        }
+        let hidden: Vec<&str> = state
+            .saved
+            .hidden_forges
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if !hidden.is_empty() {
+            title.push_str(&format!(" · {} hidden", hidden.join(", ")));
         }
         let by_type = if state.by_type { "by type, then " } else { "" };
         title.push_str(&format!(" · {by_type}{}", state.items_sort.describe()));
@@ -114,8 +130,6 @@ impl Pane for Items {
             let next = &row.steps[0];
             let marker = if state.is_tracking(item) {
                 Span::styled("⏱", theme::TRACKING)
-            } else if item.is_waiting(today) {
-                Span::styled("◌", theme::DIM)
             } else {
                 match state.deferred(item, today) {
                     Some(Deferred::Waiting) => Span::styled("◌", theme::DIM),
@@ -204,6 +218,7 @@ impl Pane for Items {
             (&[Action::Open], "open"),
             (&[Action::Comment], "comment"),
             (&[Action::MarkDone], "done"),
+            (&[Action::Review], "reviewed"),
             (&[Action::GroupByType], "by type"),
             (&[Action::ToggleChunks], "chunks"),
             TABLE_HINTS[0],

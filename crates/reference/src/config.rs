@@ -60,7 +60,7 @@ history_days = 14
 # Rebind any action by name: one key or a list. A binding replaces that action's keys, [] unbinds
 # it, and two actions on one key is an error at startup. The defaults suit classic Colemak.
 # [keys]
-# down = ["j", "C-n"]
+# down = ["j", "C-j"]
 # up = "k"
 # shift_later = "L"
 # delete = []

@@ -49,8 +49,8 @@ impl TokenSource {
         }
     }
 
-    /// Logs only that the command ran and how it ended – never what it printed.
-    #[instrument(level = "debug", skip(self), fields(cmd = %self.cmd), err)]
+    /// Never logs the command or its output: either could hold the secret.
+    #[instrument(level = "debug", skip(self), err)]
     async fn fetch(&self) -> Result<String> {
         let out = crate::trace::tag(&mut Command::new("sh"))
             .arg("-c")
@@ -80,34 +80,67 @@ impl TokenSource {
     }
 }
 
-/// Send a request built by `build` for the current token. On 401, fetch a fresh token and try
-/// once more, which is what keeps an expiring OAuth token working.
-pub async fn send(token: &TokenSource, build: impl Fn(&str) -> RequestBuilder) -> Result<Response> {
-    let current = token.get().await?;
-    let resp = timed(build(&current)).await?;
-    if resp.status() != StatusCode::UNAUTHORIZED {
-        return check(resp).await;
-    }
-    info!(
-        url = resp.url().path(),
-        "forge rejected the cached token, so fetching a fresh one and retrying once"
-    );
-    token.invalidate(&current).await;
-    let fresh = token.get().await?;
-    check(timed(build(&fresh)).await?).await
+/// One forge's REST API: a base URL, the headers it wants on every request, and its token.
+pub struct Api {
+    base: String,
+    headers: &'static [(&'static str, &'static str)],
+    client: reqwest::Client,
+    token: TokenSource,
 }
 
-/// Send and log the outcome. Only the path is logged: query strings can carry search terms.
-async fn timed(request: RequestBuilder) -> Result<Response> {
-    let started = std::time::Instant::now();
-    let resp = request.send().await?;
-    debug!(
-        url = resp.url().path(),
-        status = resp.status().as_u16(),
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        "forge answered"
-    );
-    Ok(resp)
+impl Api {
+    pub fn new(
+        base: String,
+        token_cmd: &str,
+        headers: &'static [(&'static str, &'static str)],
+    ) -> Result<Api> {
+        Ok(Api {
+            base,
+            headers,
+            client: client()?,
+            token: TokenSource::new(token_cmd),
+        })
+    }
+
+    /// Send with the current token as `Bearer`. On 401, fetch a fresh token and try once more,
+    /// which is what keeps an expiring OAuth token working.
+    #[instrument(level = "debug", skip(self, body), fields(%method), err)]
+    pub async fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Response> {
+        let url = format!("{}{path}", self.base);
+        let build = |token: &str| {
+            let mut req = self.client.request(method.clone(), &url).bearer_auth(token);
+            for (name, value) in self.headers {
+                req = req.header(*name, *value);
+            }
+            match body {
+                Some(body) => req.json(body),
+                None => req,
+            }
+        };
+        let started = Instant::now();
+        let current = self.token.get().await?;
+        let mut resp = build(&current).send().await?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            info!("retrying with a fresh token because the forge answered 401");
+            self.token.invalidate(&current).await;
+            resp = build(&self.token.get().await?).send().await?;
+        }
+        debug!(
+            status = resp.status().as_u16(),
+            ms = started.elapsed().as_millis() as u64,
+            "response"
+        );
+        check(resp).await
+    }
+
+    pub async fn get<T: DeserializeOwned>(&self, path: impl Into<String>) -> Result<T> {
+        let path = path.into();
+        self.send(Method::GET, &path, None)
+            .await?
+            .json()
+            .await
+            .with_context(|| format!("decoding {path}"))
+    }
 }
 
 /// Fail with the response body in the message, which is where forges explain what went wrong.

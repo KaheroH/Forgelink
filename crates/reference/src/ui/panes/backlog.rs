@@ -4,7 +4,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use super::planning::{Cursor, Listing, plan, short_day};
+use super::planning::{Cursor, Listing, dim_if, hidden, plan, short_day};
 use super::{Hint, Pane};
 use crate::app::AppState;
 use crate::keys::Action;
@@ -46,7 +46,7 @@ fn listing(state: &AppState) -> Listing {
                 style,
             ));
         }
-        out.pick(Line::from(spans), item.key());
+        out.pick(dim_if(Line::from(spans), hidden(b.row, state)), item.key());
     }
     if out.lines.is_empty() {
         out.push(Line::styled("Everything is planned", theme::DIM));

@@ -124,6 +124,18 @@ In the Work view, chunks fold into their issue and a chunks column shows progres
 
 The `[plan]` table sets the daily capacity, the default estimate, `warn_days`, and how many days of finished tasks to fetch (`cargo ref config --example` documents each).
 
+## Reviewing and hiding
+
+`R` marks the selected item reviewed: it drops out of the list until tomorrow. A count puts it off longer, so `3R` hides it for three days, and `0R` asks for a date in anything `task calc` reads (`fri`, `eow`, `+2w`, `2026-12-15`). It comes back early when something deserves another look: its pipeline failing, or any update on the forge after the review. `W` shows reviewed items alongside waiting ones, marked `✓`, and `R` on one of those brings it back for good.
+
+The Forges pane hides whole forges: `Space` on a row drops that forge's items and epics everywhere, which is how to keep GitHub out of a work day.
+
+Both are remembered in `~/.local/state/forgelink/state.toml`. That file is state, not config, so losing it only brings hidden things back.
+
+## Logs
+
+forgelink logs to `~/.local/state/forgelink/forgelink.log`, never the terminal. `FORGELINK_LOG` takes a `tracing` filter (`forgelink=trace`, `warn`). The default logs forgelink's own events at `debug`, which includes every `task`, `timew` and forge call, and libraries at `info`. Every key gets a trace ID that follows it into background jobs and child processes (as `FORGELINK_TRACE_ID`), so `grep trace_id=3f6c71bc` shows everything one key press set off. Tokens and `token_cmd` output are never logged.
+
 ## Priority and sorting
 
 Items and epics sort by one key at a time, and the remaining keys break ties: sorting by priority still puts the most urgent of two High items first. Items sort by priority, urgency, due, updated or project. Epics sort by yours, priority, due, progress or updated. The items sort is shared by every items pane, because the selection follows display order. Each epics pane keeps its own.
@@ -143,25 +155,32 @@ A / M    approve / merge (asks first)              d     mark task done
 < / >    sort by previous / next key               =     invert the sort
 T        group by type (MRs, issues, tasks), keeping the sort within groups
 _        show/hide column headers                  Esc   clear filter and epic
-W        show items whose start date is ahead         C     list or fold chunks
+R        reviewed: hide until tomorrow (3R three days, 0R pick a date)
+W        show waiting and reviewed items           C     list or fold chunks
+Space    (forges) hide a forge's items
 Enter    (epics) narrow items to the epic
 t        plan today                                 h / i  (week, day) previous / next day
 H / I    move a day earlier / later                 N / E  reorder down / up
 x        grab (several)                             p     drop after the cursor, or on the day
 @        schedule by date (empty unschedules)       ~     set the estimate
 b        break down in $EDITOR                      D     delete a chunk (asks first)
-1-9      switch view                               Tab   next pane
+M-1..9   switch view (bare digits are a count)      Tab   next pane
+[ / ]    previous / next view                       C-h C-n C-e C-i  focus the pane left / below / above / right
 ^w v     split side by side                        ^w s  split stacked
 ^w c     close pane                                ^w n  new view
 ```
+
+`C-i` needs a terminal that speaks the kitty keyboard protocol (kitty, WezTerm, foot, Ghostty, recent Alacritty), because everywhere else Ctrl-i and Tab are the same byte. forgelink turns the protocol on when the terminal has it. Elsewhere `C-i` arrives as Tab and focuses the next pane, and the log says which one you got.
+
+In WezTerm the same keys can cross between forgelink's panes and the terminal's, the way vim-tmux-navigator does for tmux. While it runs, forgelink titles its pane `forgelink` (and sets the user var `forgelink` to `1`), so a WezTerm binding can pass `C-h C-n C-e C-i` through to it. When there's no forgelink pane in that direction, it runs `wezterm cli activate-pane-direction` itself, which reaches the GUI from inside WSL too. Titles are used because Windows' ConPTY passes them to WSL panes, where user vars may not arrive. Moving back into forgelink returns you to the pane you were on, and the WezTerm config forwards `C-i` as Ctrl-Alt-i (Alt-Tab to forgelink), since a plain `C-i` would arrive as Tab. Both sides wrap at the edges like tmux, and ties go to the pane you were on last. Outside WezTerm none of this happens.
 
 Any of them can be rebound under `[keys]`, by action name. A binding replaces that action's keys, `[]` unbinds it, and two actions on one key is an error at startup:
 
 ```toml
 [keys]
-down = ["j", "C-n"]
+down = ["j", "C-j"]
 up = "k"
 delete = []
 ```
 
-Keys are written as one character, or `Enter`, `Esc`, `Tab`, `S-Tab`, `Space`, `Backspace`, `Up`, `Down`, `Left`, `Right`, `PageUp`, `PageDown`, `Home` or `End`, with `C-` or `A-` in front for Ctrl or Alt. `1`–`9`, `^c` and the `^w` window keys aren't in the map, and the action names are in `crates/reference/src/keys.rs`.
+Keys are written as one character, or `Enter`, `Esc`, `Tab`, `S-Tab`, `Space`, `Backspace`, `Up`, `Down`, `Left`, `Right`, `PageUp`, `PageDown`, `Home` or `End`, with `C-` or `A-` in front for Ctrl or Alt. Digits (a count), `M-1`–`M-9`, `^c` and the `^w` window keys aren't in the map, so binding a digit is an error too, and the action names are in `crates/reference/src/keys.rs`.

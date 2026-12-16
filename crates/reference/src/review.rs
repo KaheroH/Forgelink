@@ -1,8 +1,8 @@
 //! Reviewed items: "I've looked at this, hide it until <date>".
 //!
 //! Pure rules, like `next_steps`. A review remembers what the item looked like when it was
-//! made, so something worth another look brings it back early: a new TODO, a pipeline that
-//! went red, or any update on the forge after the review.
+//! made, so something worth another look brings it back early: a pipeline that went red, or
+//! any update on the forge after the review.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -14,9 +14,6 @@ pub struct Review {
     /// Hidden until this day begins.
     pub until: NaiveDate,
     pub at: DateTime<Utc>,
-    /// The TODO pending when it was reviewed. A different one brings the item back.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub todo: Option<String>,
     #[serde(default)]
     pub pipeline_failed: bool,
 }
@@ -26,7 +23,6 @@ impl Review {
         Review {
             until,
             at,
-            todo: item.todo.as_ref().map(|t| t.id.clone()),
             pipeline_failed: pipeline_failed(item),
         }
     }
@@ -35,11 +31,6 @@ impl Review {
     pub fn lapsed(&self, item: &WorkItem, today: NaiveDate) -> Option<&'static str> {
         if today >= self.until {
             return Some("its date arrived");
-        }
-        if let Some(todo) = &item.todo
-            && self.todo.as_ref() != Some(&todo.id)
-        {
-            return Some("a new TODO arrived");
         }
         if pipeline_failed(item) && !self.pipeline_failed {
             return Some("its pipeline failed");
@@ -60,7 +51,7 @@ fn pipeline_failed(item: &WorkItem) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{MrStatus, TodoInfo, TodoReason, sample};
+    use crate::model::{MrStatus, sample};
     use chrono::Duration;
 
     fn today() -> NaiveDate {
@@ -84,20 +75,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_todo_brings_it_back_but_the_one_it_had_does_not() {
-        let mut item = sample("u");
-        let todo = |id: &str| TodoInfo {
-            id: id.into(),
-            reason: TodoReason::Mentioned,
-        };
-        item.todo = Some(todo("1"));
-        let review = reviewed(&item);
-        assert_eq!(review.lapsed(&item, today()), None);
-        item.todo = Some(todo("2"));
-        assert_eq!(review.lapsed(&item, today()), Some("a new TODO arrived"));
-    }
-
-    #[test]
     fn a_pipeline_turning_red_brings_it_back() {
         let mut item = sample("u");
         item.mr = Some(MrStatus {
@@ -107,6 +84,14 @@ mod tests {
         let review = reviewed(&item);
         item.mr.as_mut().unwrap().pipeline = Some(PipelineState::Failed);
         assert_eq!(review.lapsed(&item, today()), Some("its pipeline failed"));
+    }
+
+    /// State files written before the TODO integration went away still carry `todo`.
+    #[test]
+    fn an_old_review_with_a_todo_still_loads() {
+        let old = "until = \"2026-12-09\"\nat = \"2026-12-08T10:00:00Z\"\ntodo = \"7\"\n";
+        let review: Review = toml::from_str(old).unwrap();
+        assert_eq!(review.until, today().succ_opt().unwrap());
     }
 
     #[test]

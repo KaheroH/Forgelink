@@ -25,9 +25,7 @@ pub struct TaskSource {
 impl TaskSource {
     pub fn new(cfg: &TaskConfig, history_days: u32) -> Self {
         TaskSource {
-            tw: Taskwarrior {
-                tag: cfg.tag.clone(),
-            },
+            tw: Taskwarrior::new(&cfg.tag),
             history_days,
         }
     }

@@ -76,6 +76,8 @@ impl App {
     /// Queue a write behind any already waiting.
     fn plan_write(&mut self, job: impl Future<Output = Result<String>> + Send + 'static) {
         self.writes_pending += 1;
+        // The trace ID goes with the job, so the `task` calls it makes are tagged with it.
+        let job = crate::trace::scoped(crate::trace::current(), job);
         let job: Job = Box::pin(async move { Msg::Planned(job.await) });
         if self.writes.send((Span::current(), job)).is_err() {
             self.writes_pending -= 1;
@@ -574,9 +576,7 @@ mod tests {
     fn plan_operations_reach_taskwarrior() {
         sandbox();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let tw = Taskwarrior {
-            tag: "forgelink".into(),
-        };
+        let tw = Taskwarrior::new("forgelink");
         let day = plan::shift(today(), 2);
         let task = |name: &str, order: Option<f64>, on: Option<NaiveDate>| {
             let uuid = rt

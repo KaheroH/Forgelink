@@ -106,7 +106,6 @@ mod tests {
         let review = |until: &str| Review {
             until: until.parse().unwrap(),
             at: chrono::Utc::now(),
-            todo: None,
             pipeline_failed: false,
         };
         let mut saved = Saved::default();

@@ -6,8 +6,8 @@
 
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow, bail};
-use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use anyhow::{Context, Result, bail};
+use chrono::{Local, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncWriteExt, process::Command};
 use tracing::{debug, instrument};
@@ -233,19 +233,15 @@ fn open_with(first: &str) -> Vec<&str> {
     std::iter::once(first).chain(OPEN.iter().copied()).collect()
 }
 
-/// The day `task calc` printed (`2026-12-11T00:00:00`). It echoes anything it can't parse
-/// as a date, durations included, so those come back as errors here.
-fn parse_calc(expr: &str, out: &str) -> Result<NaiveDate> {
-    NaiveDateTime::parse_from_str(out.trim(), "%Y-%m-%dT%H:%M:%S")
-        .map(|t| t.date())
-        .map_err(|_| anyhow!("Taskwarrior doesn't read `{expr}` as a date"))
-}
-
 pub struct Taskwarrior {
     tag: String,
 }
 
 impl Taskwarrior {
+    pub fn new(tag: &str) -> Self {
+        Taskwarrior { tag: tag.into() }
+    }
+
     /// The `rc.` overrides are left out of the logged args: they are the same on every call.
     #[instrument(
         name = "task",
@@ -255,7 +251,7 @@ impl Taskwarrior {
         err
     )]
     async fn run(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String> {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let mut cmd = Command::new("task");
         crate::trace::tag(&mut cmd);
         cmd.args(OVERRIDES).args(args).kill_on_drop(true);
@@ -275,10 +271,10 @@ impl Taskwarrior {
         }
         let out = child.wait_with_output().await?;
         debug!(
-            status = %out.status,
-            elapsed_ms = started.elapsed().as_millis() as u64,
+            status = out.status.code(),
+            ms = started.elapsed().as_millis() as u64,
             stdout_bytes = out.stdout.len(),
-            "task exited"
+            "task finished"
         );
         if !out.status.success() {
             bail!(
@@ -376,18 +372,8 @@ impl Taskwarrior {
             status: "pending".into(),
             project: Some(item.repo_name().to_string()),
             tags: vec![self.tag.clone(), item.kind.tag().to_string()],
-            start: None,
-            id: None,
-            priority: None,
-            modified: None,
-            end: None,
             due: due_stamp(item),
             wait: wait_stamp(item, Local::now().date_naive()),
-            scheduled: None,
-            estimate: None,
-            planorder: None,
-            forgeparent: None,
-            annotations: vec![],
             forgeurl: Some(item.url.clone()),
             ..Task::default()
         };
@@ -416,14 +402,19 @@ impl Taskwarrior {
     }
 
     /// What day a date expression (`fri`, `eow`, `today+3d`) means, asked of Taskwarrior itself
-    /// so it means the same as on the command line.
+    /// so it means the same as on the command line. A bare offset (`+3d`) is a duration to
+    /// Taskwarrior, so it's read as counting from today.
+    #[instrument(skip(self), ret, err)]
     pub async fn resolve_date(&self, expr: &str) -> Result<NaiveDate> {
-        let out = self.run(&["calc", expr], None).await?;
-        let date = parse_calc(&out).with_context(|| {
-            format!("`{expr}` isn't a date Taskwarrior understands (try fri, eow or today+3d)")
-        })?;
-        debug!(expr, %date, "resolved the date");
-        Ok(date)
+        let expr = expr.trim();
+        let full = match expr.starts_with('+') {
+            true => format!("today{expr}"),
+            false => expr.to_string(),
+        };
+        let out = self.run(&["calc", &full], None).await?;
+        parse_calc(&out).with_context(|| {
+            format!("`{expr}` isn't a date Taskwarrior understands (try fri, eow or +3d)")
+        })
     }
 
     /// Create a task, tagged as ours. Through `import`, like `find_or_create`, so the
@@ -431,23 +422,15 @@ impl Taskwarrior {
     pub async fn create(&self, new: &NewTask) -> Result<Uuid> {
         let task = Task {
             uuid: Uuid::new_v4(),
-            id: None,
             description: new.description.clone(),
             status: "pending".into(),
             project: new.project.clone(),
             tags: vec![self.tag.clone()],
-            start: None,
-            priority: None,
-            modified: None,
-            end: None,
-            due: None,
-            wait: None,
             scheduled: new.scheduled.map(day_stamp),
             estimate: new.estimate.map(iso_duration),
             planorder: new.order,
             forgeparent: new.parent.clone(),
-            annotations: vec![],
-            forgeurl: None,
+            ..Task::default()
         };
         self.run(
             &["import", "-"],
@@ -472,18 +455,6 @@ impl Taskwarrior {
         self.run(&[&uuid.to_string(), "annotate", "--", text], None)
             .await
             .map(drop)
-    }
-
-    /// A Taskwarrior date expression as a day. A bare offset (`+3d`) is a duration to
-    /// Taskwarrior, so it is read as counting from today.
-    #[instrument(skip(self), ret, err)]
-    pub async fn calc_date(&self, expr: &str) -> Result<NaiveDate> {
-        let expr = expr.trim();
-        let full = match expr.starts_with('+') {
-            true => format!("today{expr}"),
-            false => expr.to_string(),
-        };
-        parse_calc(expr, &self.run(&["calc", &full], None).await?)
     }
 
     /// Where hooks live, so we can tell whether the Timewarrior hook is installed.
@@ -541,21 +512,7 @@ mod tests {
         Task {
             description: "d".into(),
             status: "pending".into(),
-            project: None,
-            tags: vec![],
-            start: None,
-            id: None,
-            priority: None,
-            modified: None,
-            end: None,
-            due: None,
-            wait: None,
-            scheduled: None,
-            estimate: None,
-            planorder: None,
-            forgeparent: None,
-            annotations: vec![],
-            forgeurl: None,
+            ..Task::default()
         }
     }
 
@@ -654,9 +611,7 @@ mod tests {
     #[ignore = "needs Taskwarrior installed"]
     async fn taskwarrior_round_trip() {
         sandbox();
-        let tw = Taskwarrior {
-            tag: "forgelink".into(),
-        };
+        let tw = Taskwarrior::new("forgelink");
         let day: NaiveDate = "2026-12-17".parse().unwrap();
         let uuid = tw
             .create(&NewTask {
@@ -716,7 +671,12 @@ mod tests {
 
         assert!(tw.resolve_date("2026-12-18").await.is_ok());
         assert!(tw.resolve_date("fri").await.is_ok());
-        assert!(tw.resolve_date("+3d").await.is_err());
+        let today = chrono::Local::now().date_naive();
+        assert_eq!(
+            tw.resolve_date("+3d").await.unwrap(),
+            today + chrono::Duration::days(3),
+            "a bare offset counts from today"
+        );
         assert!(tw.resolve_date("nonsense").await.is_err());
 
         // Finished long ago (as far as `since` is concerned): only the chunk still comes back.

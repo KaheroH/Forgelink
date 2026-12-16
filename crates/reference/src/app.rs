@@ -17,8 +17,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use chrono::{DateTime, Local, NaiveDate, Utc};
-use tracing::{Instrument, Span, debug, info, warn};
+use chrono::{DateTime, Days, Local, NaiveDate, Utc};
+use tracing::{Instrument, Span, debug, info, info_span, warn};
 
 use crate::config::{Config, PlanConfig, TimeMode};
 use crate::forge::{self, Forge, ForgeAction};
@@ -26,10 +26,17 @@ use crate::keys::Keymap;
 use crate::model::{Comment, Epic, WorkItem, merge_duplicates};
 use crate::next_steps::{self, NextStep};
 use crate::plan;
+use crate::review::Review;
 use crate::sort::{self, EpicRow, EpicSort, ItemSort, Priority, PriorityMap, Sort};
-use crate::telemetry;
+use crate::store::{Saved, Store};
+use crate::trace;
 use crate::tracker::taskwarrior::Taskwarrior;
-use crate::tracker::{DayLog, Status, Tracker};
+use crate::tracker::{self, DayLog, Status, Tracker};
+
+/// How often tracking is re-read even when the timew watcher is quiet (or unavailable).
+const STATUS_EVERY: Duration = Duration::from_secs(60);
+/// Timewarrior rewrites a file in several steps; wait for it to settle before reading.
+const TIMEW_SETTLE: Duration = Duration::from_millis(200);
 
 pub struct Row {
     pub item: WorkItem,
@@ -103,10 +110,12 @@ pub struct AppState {
     pub filter: String,
     /// URL of the epic the items list is narrowed to.
     pub epic_filter: Option<String>,
-    /// Show items whose start date is still ahead.
-    pub show_waiting: bool,
+    /// Show items that are waiting or reviewed.
+    pub show_deferred: bool,
     /// Show chunks in the items list as rows of their own, rather than folded into their issue.
     pub show_chunks: bool,
+    /// Reviews and hidden forges, as last saved.
+    pub saved: Saved,
     /// Shared rather than per pane, because the selection moves through rows in display order.
     pub items_sort: Sort<ItemSort>,
     /// Group items by type before applying `items_sort`.
@@ -142,17 +151,36 @@ impl AppState {
         self.forges.iter().any(|f| f.loading)
     }
 
-    /// Rows matching the filter, in display order.
+    pub fn forge_hidden(&self, name: &str) -> bool {
+        self.saved.hidden_forges.contains(name)
+    }
+
+    pub fn deferred(&self, item: &WorkItem, today: NaiveDate) -> Option<Deferred> {
+        if let Some(review) = self.saved.reviews.get(item.key())
+            && review.lapsed(item, today).is_none()
+        {
+            return Some(Deferred::Reviewed(review.until));
+        }
+        item.is_waiting(today).then_some(Deferred::Waiting)
+    }
+
+    /// Rows from forges that aren't hidden, ignoring every other filter.
+    fn shown_forge_rows(&self) -> impl Iterator<Item = &Row> {
+        self.rows
+            .iter()
+            .filter(|r| !self.forge_hidden(&r.item.forge))
+    }
+
+    /// Rows matching every filter, in display order.
     pub fn visible(&self) -> Vec<&Row> {
         let needle = self.filter.to_lowercase();
-        let today = Local::now().date_naive();
+        let today = today();
         let folded = if self.show_chunks {
             HashSet::new()
         } else {
             plan::folded_chunks(&self.rows)
         };
-        self.rows
-            .iter()
+        self.shown_forge_rows()
             .filter(|r| !r.item.is_done())
             .filter(|r| !folded.contains(r.item.key()))
             .filter(|r| self.epic_filter.is_none() || r.item.epic == self.epic_filter)
@@ -220,15 +248,6 @@ impl AppState {
             .find(|e| e.url == url)
     }
 
-    /// Items hidden because they haven't started yet.
-    pub fn waiting(&self) -> usize {
-        let today = Local::now().date_naive();
-        self.rows
-            .iter()
-            .filter(|r| r.item.is_waiting(today))
-            .count()
-    }
-
     /// Chunks folded into their issue, which `toggle_chunks` lists on their own.
     pub fn folded_chunks(&self) -> usize {
         plan::folded_chunks(&self.rows)
@@ -250,8 +269,8 @@ impl AppState {
         self.fix_selection();
     }
 
-    pub fn toggle_waiting(&mut self) {
-        self.show_waiting = !self.show_waiting;
+    pub fn toggle_deferred(&mut self) {
+        self.show_deferred = !self.show_deferred;
         self.fix_selection();
     }
 
@@ -279,11 +298,7 @@ impl AppState {
     fn retrack(&mut self) {
         let (tracked, why) = match &self.tracking.running {
             None => (None, "nothing is running in timew"),
-            Some(running) => match self
-                .rows
-                .iter()
-                .find(|r| tracker::belongs_to(running, &r.item))
-            {
+            Some(running) => match tracker::owner(running, &self.rows, |r| &r.item) {
                 Some(row) => (
                     Some(row.item.key().to_string()),
                     "the interval's tags name it",
@@ -374,6 +389,7 @@ impl AppState {
             })
             .collect();
         self.resort();
+        self.retrack();
         // A refresh only moves the selection when the row is gone. The plan panes select rows
         // the items list doesn't show (chunks, finished tasks), and a refresh every minute
         // shouldn't snatch them away.
@@ -384,6 +400,28 @@ impl AppState {
         if gone {
             self.fix_selection();
         }
+    }
+
+    /// Forget reviews that no longer hide their item, and say whether any went.
+    fn drop_lapsed_reviews(&mut self) -> bool {
+        let today = today();
+        let lapsed: Vec<(String, &str)> = self
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let why = self
+                    .saved
+                    .reviews
+                    .get(r.item.key())?
+                    .lapsed(&r.item, today)?;
+                Some((r.item.key().to_string(), why))
+            })
+            .collect();
+        for (key, why) in &lapsed {
+            info!(item = %key, reason = why, "showing a reviewed item again");
+            self.saved.reviews.remove(key);
+        }
+        !lapsed.is_empty()
     }
 
     /// Every message the user sees is logged too, so the log reads like the status bar did.
@@ -444,10 +482,10 @@ pub struct App {
     tracker: Arc<Tracker>,
     store: Store,
     rt: tokio::runtime::Handle,
-    /// Each result travels with the span of the action that spawned it, so handling it is
-    /// logged under the same `action_id` as the work that produced it.
     tx: mpsc::Sender<(Span, Msg)>,
     rx: mpsc::Receiver<(Span, Msg)>,
+    /// Kept alive for as long as the app runs; `None` when timew's data can't be watched.
+    _timew_watcher: Option<notify::RecommendedWatcher>,
     refresh_every: Duration,
     last_refresh: Instant,
     last_status: Instant,
@@ -492,14 +530,29 @@ impl App {
                 }
             }
         });
+        let watcher = {
+            let tx = tx.clone();
+            tracker::timewarrior::watch(move || {
+                // The receiver only goes away on quit.
+                let _ = tx.send((Span::none(), Msg::TimewChanged));
+            })
+        };
+        let watcher = match watcher {
+            Ok(w) => Some(w),
+            Err(e) => {
+                warn!(error = %format!("{e:#}"), "polling tracking every 60 s because timew's data can't be watched");
+                None
+            }
+        };
         let state = AppState {
             forges: forges.iter().map(|f| ForgeState::new(f.name())).collect(),
             rows: vec![],
             selected: None,
             filter: String::new(),
             epic_filter: None,
-            show_waiting: false,
+            show_deferred: false,
             show_chunks: false,
+            saved: store.load(today()),
             items_sort: Sort::new(cfg.ui.sort.items),
             by_type: false,
             epics_sort: Sort::new(cfg.ui.sort.epics),
@@ -533,9 +586,7 @@ impl App {
             timew_settles: None,
             comments_pending: HashSet::new(),
             settled: None,
-            tw: Arc::new(Taskwarrior {
-                tag: cfg.taskwarrior.tag.clone(),
-            }),
+            tw: Arc::new(Taskwarrior::new(&cfg.taskwarrior.tag)),
             writes,
             writes_pending: 0,
         };
@@ -549,13 +600,11 @@ impl App {
     fn spawn(&self, job: impl Future<Output = Msg> + Send + 'static) {
         let tx = self.tx.clone();
         let span = Span::current();
-        self.rt.spawn(
-            async move {
-                // The receiver only goes away on quit, when nobody cares about the result.
-                let _ = tx.send((Span::current(), job.await));
-            }
-            .instrument(span),
-        );
+        let job = trace::scoped(trace::current(), job).instrument(span.clone());
+        self.rt.spawn(async move {
+            // The receiver only goes away on quit, when nobody cares about the result.
+            let _ = tx.send((span, job.await));
+        });
     }
 
     /// Run `f` as a job of its own, with a fresh trace ID, for work no key asked for.
@@ -635,17 +684,18 @@ impl App {
         };
         let item = item.clone();
         self.comments_pending.insert(item.key().to_string());
-        let _action = telemetry::action("selection").entered();
-        debug!(
-            key = item.key(),
-            "fetching comments because the selection settled"
-        );
-        self.spawn(async move {
-            Msg::Comments {
-                key: item.key().to_string(),
-                updated_at: item.updated_at,
-                result: forge.comments(&item).await,
-            }
+        self.background("comments", |app| {
+            debug!(
+                key = item.key(),
+                "fetching comments because the selection settled"
+            );
+            app.spawn(async move {
+                Msg::Comments {
+                    key: item.key().to_string(),
+                    updated_at: item.updated_at,
+                    result: forge.comments(&item).await,
+                }
+            });
         });
     }
 
@@ -850,21 +900,21 @@ impl App {
     /// Apply finished jobs and kick off periodic refreshes. Called every frame.
     pub fn tick(&mut self) {
         while let Ok((span, msg)) = self.rx.try_recv() {
-            let _action = span.entered();
+            let _span = span.entered();
             self.handle(msg);
         }
         self.load_comments();
         if self.last_refresh.elapsed() >= self.refresh_every {
-            let _action = telemetry::action("timer").entered();
-            debug!(
-                every_secs = self.refresh_every.as_secs(),
-                "refreshing because the interval passed"
-            );
-            self.refresh();
+            self.background("refresh", Self::refresh);
         }
-        if self.last_status.elapsed() >= Duration::from_secs(60) {
-            let _action = telemetry::action("timer").entered();
-            self.refresh_tracking();
+        if self.timew_settles.is_some_and(|at| at <= Instant::now()) {
+            self.timew_settles = None;
+            self.background("timew changed", |app| {
+                app.refresh_tracking();
+                app.load_day();
+            });
+        } else if self.last_status.elapsed() >= STATUS_EVERY {
+            self.background("tracking poll", Self::refresh_tracking);
         }
         if self
             .state
@@ -885,7 +935,7 @@ impl App {
                 fs.loading = false;
                 let fresh = match result {
                     Ok(items) => {
-                        info!(forge = %forge, items = items.len(), "fetched");
+                        info!(forge = %forge, items = items.len(), "fetched items");
                         fs.items = items;
                         fs.error = None;
                         fs.fetched_at = Some(Local::now());
@@ -893,7 +943,7 @@ impl App {
                     }
                     // Keep the stale items: something to look at beats an empty list.
                     Err(e) => {
-                        warn!(forge = %forge, error = format!("{e:#}"), "fetch failed, keeping the stale items");
+                        warn!(forge = %forge, error = %format!("{e:#}"), "fetch failed, keeping the last items");
                         fs.error = Some(format!("{e:#}"));
                         None
                     }
@@ -914,13 +964,13 @@ impl App {
                 };
                 match result {
                     Ok(epics) => {
-                        info!(forge = %forge, epics = epics.len(), "fetched epics");
+                        debug!(forge = %forge, epics = epics.len(), "fetched epics");
                         fs.epics = epics;
                         fs.epic_error = None;
                     }
                     Err(e) => {
-                        warn!(forge = %forge, error = format!("{e:#}"), "epic fetch failed");
-                        fs.epic_error = Some(format!("{e:#}"));
+                        warn!(forge = %forge, error = %format!("{e:#}"), "epics fetch failed");
+                        fs.epic_error = Some(format!("{e:#}"))
                     }
                 }
             }
