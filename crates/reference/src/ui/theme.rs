@@ -8,7 +8,7 @@ pub const DIM: Style = Style::new().fg(Color::DarkGray);
 pub const GOOD: Style = Style::new().fg(Color::Green);
 pub const WARN: Style = Style::new().fg(Color::Yellow);
 pub const BAD: Style = Style::new().fg(Color::Red);
-pub const TODO: Style = Style::new().fg(Color::Blue);
+pub const ACCENT: Style = Style::new().fg(Color::Blue);
 pub const TRACKING: Style = Style::new().fg(Color::Green).add_modifier(Modifier::BOLD);
 pub const FOCUS: Style = Style::new().fg(Color::Magenta);
 pub const KEY: Style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
@@ -17,7 +17,6 @@ pub fn kind(kind: ItemKind) -> Style {
     match kind {
         ItemKind::MergeRequest => Style::new().fg(Color::Magenta),
         ItemKind::Issue => Style::new().fg(Color::Cyan),
-        ItemKind::Other => DIM,
         ItemKind::Task => Style::new().fg(Color::Green),
     }
 }

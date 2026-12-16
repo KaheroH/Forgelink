@@ -5,9 +5,10 @@
 
 use chrono::{Local, Utc};
 
-use crate::model::{ItemKind, MergeState, PipelineState, Role, TodoReason, WorkItem};
+use crate::keys::Action;
+use crate::model::{ItemKind, MergeState, PipelineState, Role, WorkItem};
 
-/// What pressing the matching key would do for this step, so the detail pane can show the key.
+/// What doing this step takes, so the detail pane can show the key for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hint {
     Open,
@@ -20,14 +21,15 @@ pub enum Hint {
 }
 
 impl Hint {
-    pub fn key(self) -> Option<&'static str> {
+    /// The action that does it, whose key the keymap knows.
+    pub fn action(self) -> Option<Action> {
         match self {
-            Hint::Open => Some("o"),
-            Hint::Comment => Some("c"),
-            Hint::Approve => Some("A"),
-            Hint::Merge => Some("M"),
-            Hint::MarkDone => Some("d"),
-            Hint::Track => Some("s"),
+            Hint::Open => Some(Action::Open),
+            Hint::Comment => Some(Action::Comment),
+            Hint::Approve => Some(Action::Approve),
+            Hint::Merge => Some(Action::Merge),
+            Hint::MarkDone => Some(Action::MarkDone),
+            Hint::Track => Some(Action::Track),
             Hint::Wait => None,
         }
     }
@@ -56,34 +58,7 @@ pub fn suggest(item: &WorkItem) -> Vec<NextStep> {
     let mut steps = Vec::new();
 
     if !item.is_open() {
-        if item.todo.is_some() {
-            steps.push(step(
-                format!("Already {} – clear the TODO", item.state),
-                Hint::MarkDone,
-                3,
-            ));
-        }
         return finish(steps);
-    }
-
-    if let Some(todo) = &item.todo {
-        let approved = item.mr.as_ref().is_some_and(|mr| mr.approved_by_me);
-        match &todo.reason {
-            TodoReason::ReviewRequested if approved => {
-                steps.push(step("Approved already – clear the TODO", Hint::MarkDone, 2))
-            }
-            TodoReason::ReviewRequested => steps.push(step("Review the changes", Hint::Open, 8)),
-            TodoReason::Mentioned | TodoReason::DirectlyAddressed => {
-                steps.push(step("Reply to the mention", Hint::Comment, 7))
-            }
-            TodoReason::BuildFailed => steps.push(step("Fix the failing pipeline", Hint::Open, 9)),
-            TodoReason::Unmergeable => steps.push(step("Resolve conflicts", Hint::Open, 8)),
-            TodoReason::ApprovalRequired => steps.push(step("Approve or review", Hint::Approve, 7)),
-            TodoReason::MarkedByMe => steps.push(step("Follow up on your TODO", Hint::Open, 4)),
-            // Assignment is covered by the role rules below.
-            TodoReason::Assigned => {}
-            TodoReason::Other(_) => steps.push(step("Catch up on new activity", Hint::Open, 3)),
-        }
     }
 
     match (item.kind, &item.mr) {
@@ -172,10 +147,6 @@ pub fn suggest(item: &WorkItem) -> Vec<NextStep> {
         _ => {}
     }
 
-    if item.todo.is_some() && !steps.iter().any(|s| s.hint == Hint::MarkDone) {
-        steps.push(step("Clear the TODO when handled", Hint::MarkDone, 1));
-    }
-
     finish(steps)
 }
 
@@ -196,7 +167,7 @@ pub fn urgency(steps: &[NextStep]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{MrStatus, TodoInfo, sample};
+    use crate::model::{MrStatus, sample};
 
     fn my_mr(mr: MrStatus) -> WorkItem {
         let mut item = sample("u");
@@ -247,26 +218,18 @@ mod tests {
             approved_by_me: true,
             ..Default::default()
         });
-        item.todo = Some(TodoInfo {
-            id: "1".into(),
-            reason: TodoReason::ReviewRequested,
-        });
         let steps = suggest(&item);
-        assert_eq!(steps[0].hint, Hint::MarkDone);
-        assert!(steps.iter().any(|s| s.label.starts_with("Approved")));
+        assert_eq!(steps[0].label, "Approved – waiting on the author");
+        assert_eq!(steps[0].hint, Hint::Wait);
     }
 
     #[test]
-    fn closed_items_only_offer_clearing_the_todo() {
+    fn closed_items_have_nothing_to_do() {
         let mut item = sample("u");
         item.state = "merged".into();
-        item.todo = Some(TodoInfo {
-            id: "1".into(),
-            reason: TodoReason::Mentioned,
-        });
         let steps = suggest(&item);
         assert_eq!(steps.len(), 1);
-        assert_eq!(steps[0].hint, Hint::MarkDone);
+        assert_eq!(steps[0].label, "Nothing to do");
     }
 
     #[test]

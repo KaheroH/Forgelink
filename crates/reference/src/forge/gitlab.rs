@@ -145,20 +145,6 @@ struct Note {
     system: bool,
 }
 
-#[derive(Deserialize)]
-struct Todo {
-    id: u64,
-    action_name: String,
-    target_type: String,
-    target_url: String,
-    #[serde(default)]
-    body: String,
-    updated_at: DateTime<Utc>,
-    author: User,
-    #[serde(default)]
-    target: Value,
-}
-
 impl GitLab {
     pub fn new(cfg: &ForgeConfig) -> Result<Self> {
         let host = cfg.host.as_deref().unwrap_or("gitlab.com");
@@ -220,7 +206,6 @@ impl GitLab {
             forge: self.name.clone(),
             kind: ItemKind::Issue,
             roles: role.into_iter().collect(),
-            todo: None,
             remote: RemoteId {
                 project: issue.project_id.to_string(),
                 number: issue.iid,
@@ -237,6 +222,7 @@ impl GitLab {
             epic: issue.epic.map(|e| self.absolute(&e.url)),
             start_date: issue.start_date,
             due_date: issue.due_date,
+            planning: Planning::default(),
         }
     }
 
@@ -265,7 +251,6 @@ impl GitLab {
             forge: self.name.clone(),
             kind: ItemKind::MergeRequest,
             roles: vec![role],
-            todo: None,
             remote: RemoteId {
                 project: mr.project_id.to_string(),
                 number: mr.iid,
@@ -283,6 +268,7 @@ impl GitLab {
             epic: None,
             start_date: None,
             due_date: None,
+            planning: Planning::default(),
         }
     }
 
@@ -312,50 +298,6 @@ impl GitLab {
         item
     }
 
-    fn todo_item(&self, todo: Todo) -> WorkItem {
-        let t = &todo.target;
-        let kind = match todo.target_type.as_str() {
-            "Issue" | "WorkItem" => ItemKind::Issue,
-            "MergeRequest" => ItemKind::MergeRequest,
-            _ => ItemKind::Other,
-        };
-        let full = t["references"]["full"].as_str().unwrap_or_default();
-        let (project, reference) = if full.is_empty() {
-            (String::new(), todo.target_type.clone())
-        } else {
-            split_reference(full)
-        };
-        let title = t["title"].as_str().map(str::to_string).unwrap_or(todo.body);
-        WorkItem {
-            forge: self.name.clone(),
-            kind,
-            roles: vec![],
-            todo: Some(TodoInfo {
-                id: todo.id.to_string(),
-                reason: todo_reason(&todo.action_name),
-            }),
-            remote: RemoteId {
-                project: t["project_id"]
-                    .as_u64()
-                    .map(|id| id.to_string())
-                    .unwrap_or_default(),
-                number: t["iid"].as_u64().unwrap_or_default(),
-            },
-            reference,
-            project,
-            title,
-            url: todo.target_url,
-            author: todo.author.username,
-            state: normalise_state(t["state"].as_str().unwrap_or("opened")),
-            labels: vec![],
-            updated_at: todo.updated_at,
-            mr: None,
-            epic: t["epic"]["url"].as_str().map(|u| self.absolute(u)),
-            start_date: t["start_date"].as_str().and_then(|d| d.parse().ok()),
-            due_date: t["due_date"].as_str().and_then(|d| d.parse().ok()),
-        }
-    }
-
     /// Closed and total child issues. Only the first 100 count, which is plenty for an epic
     /// anyone can still reason about.
     async fn progress(&self, group: u64, iid: u64) -> Option<(usize, usize)> {
@@ -380,20 +322,6 @@ fn normalise_state(state: &str) -> String {
     .to_string()
 }
 
-fn todo_reason(action: &str) -> TodoReason {
-    match action {
-        "review_requested" => TodoReason::ReviewRequested,
-        "assigned" => TodoReason::Assigned,
-        "mentioned" => TodoReason::Mentioned,
-        "directly_addressed" => TodoReason::DirectlyAddressed,
-        "build_failed" => TodoReason::BuildFailed,
-        "unmergeable" => TodoReason::Unmergeable,
-        "approval_required" => TodoReason::ApprovalRequired,
-        "marked" => TodoReason::MarkedByMe,
-        other => TodoReason::Other(other.to_string()),
-    }
-}
-
 #[async_trait]
 impl Forge for GitLab {
     fn name(&self) -> &str {
@@ -403,7 +331,7 @@ impl Forge for GitLab {
     async fn fetch(&self) -> Result<Vec<WorkItem>> {
         let me = self.me().await?.clone();
         const OPEN: &str = "state=opened&per_page=100";
-        let (issues, authored, assigned, reviewing, todos) = tokio::try_join!(
+        let (issues, authored, assigned, reviewing) = tokio::try_join!(
             self.get::<Vec<Issue>>(format!("/issues?scope=assigned_to_me&{OPEN}")),
             self.get::<Vec<MergeRequest>>(format!("/merge_requests?scope=created_by_me&{OPEN}")),
             self.get::<Vec<MergeRequest>>(format!("/merge_requests?scope=assigned_to_me&{OPEN}")),
@@ -411,7 +339,6 @@ impl Forge for GitLab {
                 "/merge_requests?scope=all&reviewer_id={}&{OPEN}",
                 me.id
             )),
-            self.get::<Vec<Todo>>("/todos?state=pending&per_page=100"),
         )?;
 
         let mrs = authored
@@ -441,7 +368,6 @@ impl Forge for GitLab {
                 .into_iter()
                 .map(|i| self.issue_item(i, Some(Role::Assignee))),
         );
-        items.extend(todos.into_iter().map(|t| self.todo_item(t)));
         Ok(items)
     }
 
@@ -450,7 +376,7 @@ impl Forge for GitLab {
         let kind = match item.kind {
             ItemKind::Issue => "issues",
             ItemKind::MergeRequest => "merge_requests",
-            ItemKind::Other | ItemKind::Task => "",
+            ItemKind::Task => "",
         };
         let base = format!(
             "/projects/{}/{kind}/{}",
@@ -458,17 +384,10 @@ impl Forge for GitLab {
         );
         let is_mr = item.kind == ItemKind::MergeRequest;
         match action {
-            ForgeAction::MarkTodoDone => {
-                let Some(todo) = &item.todo else {
-                    bail!("{} has no pending TODO", item.reference)
-                };
-                self.post(
-                    &format!("/todos/{}/mark_as_done", todo.id),
-                    Method::POST,
-                    None,
-                )
-                .await?
-            }
+            ForgeAction::MarkDone => bail!(
+                "only tasks are marked done – close {} on GitLab",
+                item.reference
+            ),
             ForgeAction::Comment(_) if kind.is_empty() => {
                 bail!("can only comment on issues and MRs")
             }
@@ -572,7 +491,7 @@ impl Forge for GitLab {
         let kind = match item.kind {
             ItemKind::Issue => "issues",
             ItemKind::MergeRequest => "merge_requests",
-            ItemKind::Other | ItemKind::Task => return Ok(vec![]),
+            ItemKind::Task => return Ok(vec![]),
         };
         if item.remote.project.is_empty() {
             return Ok(vec![]);

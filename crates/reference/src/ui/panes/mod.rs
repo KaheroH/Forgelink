@@ -3,15 +3,19 @@
 //! To add a pane, write a struct that implements `Pane` and add it to `REGISTRY`. It then shows
 //! up in the Ctrl-w pickers and can be named in `[[view]]` layouts.
 
+mod agenda;
+mod backlog;
+mod day;
 mod detail;
 mod epics;
 mod forges;
 mod items;
 mod log;
+mod planning;
+mod week;
 
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyEvent},
     layout::Rect,
     style::Modifier,
     text::Span,
@@ -20,6 +24,7 @@ use ratatui::{
 
 use super::{Command, theme};
 use crate::app::AppState;
+use crate::keys::Action;
 use crate::sort::{Sort, SortKey};
 
 pub trait Pane {
@@ -28,16 +33,20 @@ pub trait Pane {
     /// Draw inside `area`. The border and title are drawn for you.
     fn render(&mut self, frame: &mut Frame, area: Rect, state: &AppState);
 
-    /// Keys this pane understands while focused. `None` falls through to the global bindings.
-    fn handle_key(&mut self, _key: KeyEvent, _state: &AppState) -> Option<Command> {
+    /// What an action means to this pane while focused. `None` falls through to the global
+    /// meaning.
+    fn handle(&mut self, _action: Action, _state: &AppState) -> Option<Command> {
         None
     }
 
-    /// Short `(key, action)` hints for the footer while focused.
-    fn hints(&self) -> &'static [(&'static str, &'static str)] {
+    /// Footer hints while focused: the actions, whose keys the keymap supplies, and what they do.
+    fn hints(&self) -> &'static [Hint] {
         &[]
     }
 }
+
+/// `(&[Action::Left, Action::Right], "day")` shows as `h/i day`.
+pub type Hint = (&'static [Action], &'static str);
 
 pub struct PaneKind {
     pub name: &'static str,
@@ -47,8 +56,28 @@ pub struct PaneKind {
 
 pub const REGISTRY: &[PaneKind] = &[
     PaneKind {
+        name: "week",
+        about: "The plan's week, each day's load against capacity",
+        make: || Box::new(week::Week),
+    },
+    PaneKind {
+        name: "day",
+        about: "One day's tasks, with what's carried over and what's due",
+        make: || Box::new(day::Day::default()),
+    },
+    PaneKind {
+        name: "agenda",
+        about: "Every day after today with something on it",
+        make: || Box::new(agenda::Agenda::default()),
+    },
+    PaneKind {
+        name: "backlog",
+        about: "What isn't on a day yet, soonest deadline first",
+        make: || Box::new(backlog::Backlog::default()),
+    },
+    PaneKind {
         name: "items",
-        about: "Issues, MRs and TODOs with their next step",
+        about: "Issues and MRs with their next step",
         make: || Box::new(items::Items::default()),
     },
     PaneKind {
@@ -95,21 +124,21 @@ pub fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
-/// Keys every table pane shares, htop-style.
+/// Actions every table pane shares, htop-style.
 enum TableKey {
     ToggleHeaders,
-    /// `<` / `>`: previous / next sort key.
+    /// Previous / next sort key.
     Cycle(isize),
-    /// `I`: invert the current one.
+    /// Invert the current one.
     Flip,
 }
 
-fn table_key(key: KeyEvent) -> Option<TableKey> {
-    Some(match key.code {
-        KeyCode::Char('H') => TableKey::ToggleHeaders,
-        KeyCode::Char('<') => TableKey::Cycle(-1),
-        KeyCode::Char('>') => TableKey::Cycle(1),
-        KeyCode::Char('I') => TableKey::Flip,
+fn table_key(action: Action) -> Option<TableKey> {
+    Some(match action {
+        Action::ToggleHeaders => TableKey::ToggleHeaders,
+        Action::SortPrev => TableKey::Cycle(-1),
+        Action::SortNext => TableKey::Cycle(1),
+        Action::SortInvert => TableKey::Flip,
         _ => return None,
     })
 }
@@ -125,7 +154,13 @@ impl TableKey {
     }
 }
 
-const TABLE_HINTS: [(&str, &str); 2] = [("< >", "sort"), ("I/H", "invert/headers")];
+const TABLE_HINTS: [Hint; 2] = [
+    (&[Action::SortPrev, Action::SortNext], "sort"),
+    (
+        &[Action::SortInvert, Action::ToggleHeaders],
+        "invert/headers",
+    ),
+];
 
 /// A header row, with the arrow on the column the sort is keyed on. Columns pass the sort key
 /// they show, if any.
@@ -142,15 +177,14 @@ fn header<K: SortKey>(columns: &[(&'static str, Option<K>)], sort: Sort<K>) -> R
     }))
 }
 
-/// Shared scrolling for text panes: j/k, PageUp/PageDown, g.
-fn scroll_key(key: KeyEvent, scroll: &mut u16) -> bool {
-    use ratatui::crossterm::event::KeyCode::*;
-    match key.code {
-        Char('j') | Down => *scroll = scroll.saturating_add(1),
-        Char('k') | Up => *scroll = scroll.saturating_sub(1),
-        PageDown => *scroll = scroll.saturating_add(10),
-        PageUp => *scroll = scroll.saturating_sub(10),
-        Char('g') | Home => *scroll = 0,
+/// Shared scrolling for text panes.
+fn scroll_key(action: Action, scroll: &mut u16) -> bool {
+    match action {
+        Action::Down => *scroll = scroll.saturating_add(1),
+        Action::Up => *scroll = scroll.saturating_sub(1),
+        Action::PageDown => *scroll = scroll.saturating_add(10),
+        Action::PageUp => *scroll = scroll.saturating_sub(10),
+        Action::Top => *scroll = 0,
         _ => return false,
     }
     true

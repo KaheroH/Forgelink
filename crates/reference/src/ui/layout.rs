@@ -4,7 +4,7 @@
 //! holding the old pane and the new one, and closing a pane removes its leaf and collapses any
 //! split left with a single child. The tree only stores `PaneId`s; the panes live in the `View`.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use serde::Deserialize;
 
@@ -19,13 +19,30 @@ pub enum SplitDir {
     Column,
 }
 
+/// How much of its parent's split a child takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Size {
+    /// A share of whatever the fixed children leave, relative to the other weights.
+    Weight(u16),
+    /// Exactly this many rows (in a column) or columns (in a row), borders included.
+    Fixed(u16),
+}
+
+impl Size {
+    fn constraint(self) -> Constraint {
+        match self {
+            Size::Weight(w) => Constraint::Fill(w),
+            Size::Fixed(n) => Constraint::Length(n),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Leaf(PaneId),
-    /// Each child carries its relative weight.
     Split {
         dir: SplitDir,
-        children: Vec<(u16, Node)>,
+        children: Vec<(Size, Node)>,
     },
 }
 
@@ -37,11 +54,16 @@ pub enum LayoutSpec {
         pane: String,
         #[serde(default = "one")]
         weight: u16,
+        /// A fixed size, which wins over `weight`.
+        #[serde(default)]
+        size: Option<u16>,
     },
     Split {
         split: SplitDir,
         #[serde(default = "one")]
         weight: u16,
+        #[serde(default)]
+        size: Option<u16>,
         children: Vec<LayoutSpec>,
     },
 }
@@ -55,13 +77,20 @@ impl LayoutSpec {
         LayoutSpec::Pane {
             pane: name.into(),
             weight: 1,
+            size: None,
         }
     }
 
-    fn weight(&self) -> u16 {
-        match self {
-            LayoutSpec::Pane { weight, .. } | LayoutSpec::Split { weight, .. } => (*weight).max(1),
-        }
+    fn size(&self) -> Result<Size> {
+        let (LayoutSpec::Pane { weight, size, .. } | LayoutSpec::Split { weight, size, .. }) = self;
+        Ok(match size {
+            // Below 3 a bordered pane has no room for content, so it would silently vanish.
+            Some(n) if *n < 3 => bail!(
+                "layout size {n} is too small – a pane needs at least 3 for its border and one line"
+            ),
+            Some(n) => Size::Fixed(*n),
+            None => Size::Weight((*weight).max(1)),
+        })
     }
 
     /// Build the tree, asking `make` to create each named pane and hand back its id.
@@ -74,7 +103,7 @@ impl LayoutSpec {
                 dir: *split,
                 children: children
                     .iter()
-                    .map(|c| Ok((c.weight(), c.build(make)?)))
+                    .map(|c| Ok((c.size()?, c.build(make)?)))
                     .collect::<Result<_>>()?,
             },
         })
@@ -100,7 +129,7 @@ impl Node {
                 };
                 let rects = Layout::default()
                     .direction(direction)
-                    .constraints(children.iter().map(|(w, _)| Constraint::Fill(*w)))
+                    .constraints(children.iter().map(|(size, _)| size.constraint()))
                     .split(area);
                 children
                     .iter()
@@ -117,7 +146,10 @@ impl Node {
             Node::Leaf(id) if *id == target => {
                 *self = Node::Split {
                     dir,
-                    children: vec![(1, Node::Leaf(target)), (1, Node::Leaf(new))],
+                    children: vec![
+                        (Size::Weight(1), Node::Leaf(target)),
+                        (Size::Weight(1), Node::Leaf(new)),
+                    ],
                 };
                 true
             }
@@ -128,8 +160,13 @@ impl Node {
                 if *d == dir
                     && let Some(i) = children.iter().position(|(_, c)| *c == Node::Leaf(target))
                 {
-                    let weight = children[i].0;
-                    children.insert(i + 1, (weight, Node::Leaf(new)));
+                    // A new pane beside a fixed one gets the leftover space rather than a
+                    // copy of the fixed size, which is sized for that pane's content.
+                    let size = match children[i].0 {
+                        Size::Fixed(_) => Size::Weight(1),
+                        weight => weight,
+                    };
+                    children.insert(i + 1, (size, Node::Leaf(new)));
                     return true;
                 }
                 children.iter_mut().any(|(_, c)| c.split(target, dir, new))
@@ -160,8 +197,22 @@ impl Node {
 mod tests {
     use super::*;
 
-    fn leaf(id: PaneId) -> (u16, Node) {
-        (1, Node::Leaf(id))
+    fn leaf(id: PaneId) -> (Size, Node) {
+        (Size::Weight(1), Node::Leaf(id))
+    }
+
+    fn build(toml: &str) -> Result<(Vec<String>, Node)> {
+        #[derive(Deserialize)]
+        struct W {
+            layout: LayoutSpec,
+        }
+        let w: W = toml::from_str(toml).unwrap();
+        let mut names = vec![];
+        let node = w.layout.build(&mut |name| {
+            names.push(name.to_string());
+            Ok(names.len() - 1)
+        })?;
+        Ok((names, node))
     }
 
     #[test]
@@ -204,7 +255,7 @@ mod tests {
     fn areas_cover_the_whole_rect_by_weight() {
         let root = Node::Split {
             dir: SplitDir::Row,
-            children: vec![(3, Node::Leaf(0)), (1, Node::Leaf(1))],
+            children: vec![(Size::Weight(3), Node::Leaf(0)), leaf(1)],
         };
         let areas = root.areas(Rect::new(0, 0, 100, 10));
         assert_eq!(areas[0].1.width, 75);
@@ -213,29 +264,80 @@ mod tests {
 
     #[test]
     fn spec_from_toml_builds_a_tree() {
-        #[derive(Deserialize)]
-        struct W {
-            layout: LayoutSpec,
-        }
-        let w: W = toml::from_str(
+        let (names, node) = build(
             r#"layout = { split = "row", children = [{ pane = "items", weight = 2 }, { pane = "detail" }] }"#,
         )
         .unwrap();
-        let mut names = vec![];
-        let node = w
-            .layout
-            .build(&mut |name| {
-                names.push(name.to_string());
-                Ok(names.len() - 1)
-            })
-            .unwrap();
         assert_eq!(names, ["items", "detail"]);
         assert_eq!(
             node,
             Node::Split {
                 dir: SplitDir::Row,
-                children: vec![(2, Node::Leaf(0)), leaf(1)]
+                children: vec![(Size::Weight(2), Node::Leaf(0)), leaf(1)]
             }
         );
+    }
+
+    #[test]
+    fn a_fixed_size_takes_exactly_that_and_weights_share_the_rest() {
+        let (_, node) = build(
+            r#"layout = { split = "column", children = [
+                { pane = "week", size = 6, weight = 9 },
+                { pane = "day", weight = 3 },
+                { pane = "agenda" },
+            ] }"#,
+        )
+        .unwrap();
+        let areas = node.areas(Rect::new(0, 0, 80, 46));
+        assert_eq!(areas[0].1, Rect::new(0, 0, 80, 6), "size wins over weight");
+        assert_eq!(areas[1].1.height, 30);
+        assert_eq!(areas[2].1, Rect::new(0, 36, 80, 10));
+    }
+
+    #[test]
+    fn a_split_can_be_fixed_too() {
+        let (_, node) = build(
+            r#"layout = { split = "row", children = [
+                { split = "column", size = 30, children = [{ pane = "a" }, { pane = "b" }] },
+                { pane = "c" },
+            ] }"#,
+        )
+        .unwrap();
+        let areas = node.areas(Rect::new(0, 0, 100, 10));
+        assert_eq!(areas[0].1.width, 30);
+        assert_eq!(areas[1].1.width, 30);
+        assert_eq!(areas[2].1, Rect::new(30, 0, 70, 10));
+    }
+
+    #[test]
+    fn a_size_too_small_for_a_border_is_an_error() {
+        let err = build(
+            r#"layout = { split = "row", children = [{ pane = "a", size = 2 }, { pane = "b" }] }"#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("size 2 is too small"), "{err}");
+        assert!(build(r#"layout = { pane = "a", size = 3 }"#).is_ok());
+    }
+
+    #[test]
+    fn splitting_beside_a_fixed_pane_gives_the_new_one_a_weight() {
+        let mut root = Node::Split {
+            dir: SplitDir::Column,
+            children: vec![(Size::Fixed(6), Node::Leaf(0)), leaf(1)],
+        };
+        assert!(root.split(0, SplitDir::Column, 2));
+        assert_eq!(
+            root,
+            Node::Split {
+                dir: SplitDir::Column,
+                children: vec![(Size::Fixed(6), Node::Leaf(0)), leaf(2), leaf(1)]
+            }
+        );
+        // Nesting keeps the slot fixed, so the strip's height survives a vsplit.
+        assert!(root.split(0, SplitDir::Row, 3));
+        let Node::Split { children, .. } = &root else {
+            panic!()
+        };
+        assert_eq!(children[0].0, Size::Fixed(6));
     }
 }

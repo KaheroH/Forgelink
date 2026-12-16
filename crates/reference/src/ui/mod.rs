@@ -27,13 +27,16 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Tabs, Wrap},
+    widgets::{Block, Clear, Paragraph, Tabs},
 };
 
-use crate::app::{App, AppState};
+use crate::app::{App, AppState, DayMove};
 use crate::config::ViewSpec;
 use crate::forge::ForgeAction;
+use crate::keys::{Action, Keymap};
+use crate::plan::editor;
 use crate::sort::{ItemSort, Sort};
+use crate::telemetry;
 use layout::{LayoutSpec, SplitDir};
 use panes::{REGISTRY, hm};
 use view::View;
@@ -57,15 +60,39 @@ pub enum Command {
     Approve,
     Unapprove,
     Merge,
-    ClearTodo,
+    MarkDone,
     Perform(ForgeAction),
     Filter,
     /// Narrow the items list to one epic, or stop narrowing.
     FilterEpic(Option<String>),
     ClearFilters,
     ToggleWaiting,
+    ToggleChunks,
     Help,
-    ShiftDay(i64),
+    /// Step the log pane's day; 0 is today.
+    LogDay(i64),
+    /// Change the day the plan panes show.
+    PlanDay(DayMove),
+    /// Select a row by key, for panes that list rows their own way.
+    SelectKey(String),
+    /// Move the selected task this many working days.
+    Shift(i64),
+    /// Move the selected task down (positive) or up its day.
+    Reorder(isize),
+    Grab,
+    /// Drop what's held on `day` (the plan's day when `None`) after position `at` (the end
+    /// when `None`).
+    Drop {
+        day: Option<chrono::NaiveDate>,
+        at: Option<usize>,
+    },
+    ScheduleAt,
+    ScheduleTo(String),
+    Estimate,
+    SetEstimate(String),
+    BreakDown,
+    Delete,
+    DeleteTask(String),
     FocusNext,
     FocusPrev,
     Split(SplitDir),
@@ -91,7 +118,7 @@ enum Modal {
     },
     Confirm {
         prompt: String,
-        action: ForgeAction,
+        then: Command,
     },
     Picker {
         placement: Placement,
@@ -104,37 +131,125 @@ enum Modal {
 enum InputPurpose {
     Annotate,
     Filter,
+    Schedule,
+    Estimate,
 }
 
-/// Shown by `?`. Keep in step with `global_key` and the Ctrl-w handler.
-const KEYS: &[(&str, &str)] = &[
-    ("j/k ↑/↓ g/G", "move / scroll"),
-    ("Tab / S-Tab", "focus next / previous pane"),
-    ("1-9  [ ]", "go to view / previous, next view"),
-    ("s", "start or stop tracking the item"),
-    ("S", "stop whatever is being tracked"),
-    ("a", "annotate: note what you did"),
-    ("o  Enter", "open in browser"),
-    ("c", "comment (opens $EDITOR)"),
-    ("A / U", "approve / unapprove MR"),
-    ("M", "merge MR"),
-    ("d", "mark TODO done / task done"),
-    ("< / >", "tables: sort by the previous / next key"),
-    ("I", "tables: invert the sort"),
-    ("T", "items: group by type (TODOs, MRs, issues, tasks)"),
-    ("H", "tables: show or hide column headers"),
-    ("/", "filter items"),
-    ("Esc", "clear the filter and epic narrowing"),
-    ("W", "show or hide items whose start date is ahead"),
-    ("Enter", "epics: narrow items to the epic"),
-    ("r", "refresh everything"),
-    ("h/l t", "log: previous/next day, today"),
+/// Shown by `?`, with each action's keys filled in from the keymap.
+const HELP: &[(&[Action], &str)] = &[
+    (
+        &[Action::Left, Action::Down, Action::Up, Action::Right],
+        "move / scroll (arrows too)",
+    ),
+    (
+        &[Action::Top, Action::Bottom],
+        "top / bottom (Home, End too)",
+    ),
+    (
+        &[Action::FocusNext, Action::FocusPrev],
+        "focus next / previous pane",
+    ),
+    (
+        &[Action::PrevView, Action::NextView],
+        "previous / next view (1-9 go to one)",
+    ),
+    (&[Action::Track], "start or stop tracking the item"),
+    (&[Action::StopTracking], "stop whatever is being tracked"),
+    (&[Action::Annotate], "annotate: note what you did"),
+    (&[Action::Open, Action::Select], "open in browser"),
+    (&[Action::Comment], "comment (opens $EDITOR)"),
+    (
+        &[Action::Approve, Action::Unapprove],
+        "approve / unapprove MR",
+    ),
+    (&[Action::Merge], "merge MR"),
+    (&[Action::MarkDone], "mark task done"),
+    (
+        &[Action::SortPrev, Action::SortNext],
+        "tables: sort by the previous / next key",
+    ),
+    (&[Action::SortInvert], "tables: invert the sort"),
+    (
+        &[Action::ToggleHeaders],
+        "tables: show or hide column headers",
+    ),
+    (
+        &[Action::GroupByType],
+        "items: group by type (MRs, issues, tasks)",
+    ),
+    (&[Action::Filter], "filter items"),
+    (
+        &[Action::ClearFilters],
+        "clear the filter and epic narrowing",
+    ),
+    (
+        &[Action::ToggleWaiting],
+        "show or hide items whose start date is ahead",
+    ),
+    (
+        &[Action::ToggleChunks],
+        "items: list chunks on their own, or fold them",
+    ),
+    (&[Action::Select], "epics: narrow items to the epic"),
+    (&[Action::Refresh], "refresh everything"),
+    (
+        &[Action::Left, Action::Right, Action::Today],
+        "plan, log: previous / next day, today",
+    ),
+    (
+        &[Action::ShiftEarlier, Action::ShiftLater],
+        "plan: move the task a working day earlier / later",
+    ),
+    (
+        &[Action::MoveDown, Action::MoveUp],
+        "plan: move the task down / up its day",
+    ),
+    (
+        &[Action::Grab, Action::Drop],
+        "plan: pick up or put back / drop after the cursor",
+    ),
+    (
+        &[Action::ScheduleAt],
+        "plan: schedule for a date (fri, eow; empty unschedules)",
+    ),
+    (&[Action::Estimate], "plan: set the estimate (2h, 90m)"),
+    (
+        &[Action::BreakDown],
+        "plan: break the item into chunks ($EDITOR)",
+    ),
+    (&[Action::Delete], "plan: delete the task"),
+    (&[Action::Select], "agenda: show the day"),
+    (&[Action::Quit], "quit (^c too)"),
+];
+
+/// Not in the keymap: the window chord is the same everywhere.
+const WINDOW_HELP: &[(&str, &str)] = &[
     ("^w v / ^w s", "split pane side by side / stacked"),
     ("^w c", "close pane"),
     ("^w n / ^w x", "new view / close view"),
     ("^w w", "focus next pane"),
-    ("q  ^c", "quit"),
 ];
+
+/// The `?` screen's lines as `(keys, what)`. Unbound actions drop out.
+fn help_entries(keys: &Keymap) -> Vec<(String, &'static str)> {
+    HELP.iter()
+        .map(|(actions, what)| (keys.labels(actions), *what))
+        .filter(|(label, _)| !label.is_empty())
+        .chain(WINDOW_HELP.iter().map(|(k, what)| (k.to_string(), *what)))
+        .collect()
+}
+
+/// The footer's hints for a pane as `(keys, what)`, then the ones every pane shows.
+fn footer_entries(keys: &Keymap, hints: &[panes::Hint]) -> Vec<(String, &'static str)> {
+    let always: &[panes::Hint] = &[(&[Action::FocusNext], "pane"), (&[Action::Help], "help")];
+    hints
+        .iter()
+        .chain(always)
+        .map(|(actions, what)| (keys.labels(actions), *what))
+        .filter(|(label, _)| !label.is_empty())
+        .chain([("^w".to_string(), "window")])
+        .collect()
+}
 
 struct Ui {
     views: Vec<View>,
@@ -148,13 +263,39 @@ pub fn default_views() -> Vec<ViewSpec> {
     let pane = |name: &str, weight| LayoutSpec::Pane {
         pane: name.into(),
         weight,
+        size: None,
     };
     let row = |children| LayoutSpec::Split {
         split: SplitDir::Row,
         weight: 1,
+        size: None,
         children,
     };
     vec![
+        ViewSpec {
+            name: "Plan".into(),
+            layout: row(vec![
+                LayoutSpec::Split {
+                    split: SplitDir::Column,
+                    weight: 3,
+                    size: None,
+                    children: vec![
+                        LayoutSpec::Pane {
+                            pane: "week".into(),
+                            weight: 1,
+                            size: Some(6),
+                        },
+                        pane("day", 1),
+                    ],
+                },
+                LayoutSpec::Split {
+                    split: SplitDir::Column,
+                    weight: 2,
+                    size: None,
+                    children: vec![pane("agenda", 1), pane("backlog", 1)],
+                },
+            ]),
+        },
         ViewSpec {
             name: "Work".into(),
             layout: row(vec![pane("items", 3), pane("detail", 2)]),
@@ -166,6 +307,7 @@ pub fn default_views() -> Vec<ViewSpec> {
                 LayoutSpec::Split {
                     split: SplitDir::Column,
                     weight: 3,
+                    size: None,
                     children: vec![pane("items", 1), pane("detail", 1)],
                 },
             ]),
@@ -207,10 +349,73 @@ impl Ui {
             }
             if let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
-                && let Some(cmd) = self.on_key(key, &mut app.state)
             {
-                self.execute(cmd, app, terminal)?;
+                // Here rather than in `execute`, which calls itself for some commands and
+                // would otherwise nest one action inside another.
+                let span = telemetry::action("key");
+                let _action = span.enter();
+                let Some(cmd) = self.on_key(key, &mut app.state) else {
+                    continue;
+                };
+                span.record("command", tracing::field::debug(&cmd));
+                tracing::debug!("running the command");
+                if let Err(error) = self.execute(cmd, app, terminal) {
+                    tracing::error!(error = format!("{error:#}"), "command failed, quitting");
+                    return Err(error);
+                }
             }
+        }
+        Ok(())
+    }
+
+    /// Break the selected item – or the issue a selected chunk belongs to – into chunks in
+    /// `$EDITOR`. A file with mistakes reopens with them listed on top until it reads cleanly
+    /// or is backed out of.
+    fn break_down(&mut self, app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
+        let Some(row) = app.state.selected_row() else {
+            app.state.notify("Nothing selected", true);
+            return Ok(());
+        };
+        let parent = match &row.item.planning.parent {
+            Some(url) => match app.state.rows.iter().find(|r| r.item.key() == url) {
+                Some(parent) => parent.item.clone(),
+                None => {
+                    app.state.notify(
+                        "This chunk's issue isn't on your list any more, so it can't be broken down here",
+                        true,
+                    );
+                    return Ok(());
+                }
+            },
+            None if row.item.task_uuid().is_some() => {
+                app.state.notify(
+                    format!(
+                        "\"{}\" is a plain task – only issues and MRs break into chunks",
+                        row.item.title
+                    ),
+                    true,
+                );
+                return Ok(());
+            }
+            None => row.item.clone(),
+        };
+        let chunks: Vec<_> = app
+            .state
+            .rows
+            .iter()
+            .filter(|r| r.item.planning.parent.as_deref() == Some(parent.url.as_str()))
+            .map(|r| r.item.clone())
+            .collect();
+        let refs: Vec<_> = chunks.iter().collect();
+        tracing::debug!(parent = %parent.reference, chunks = chunks.len(), "breaking down");
+
+        let outcome = editor::session(&parent, &refs, |text| edit_file(terminal, text, ".txt"))?;
+        match outcome {
+            editor::Outcome::Cancelled => app.state.notify("Breakdown cancelled", false),
+            editor::Outcome::BackedOut => app
+                .state
+                .notify("Breakdown backed out – nothing changed", false),
+            editor::Outcome::Apply(changes) => app.apply_breakdown(parent, changes),
         }
         Ok(())
     }
@@ -221,6 +426,7 @@ impl Ui {
 
     fn on_key(&mut self, key: KeyEvent, state: &mut AppState) -> Option<Command> {
         if let Some(modal) = self.modal.take() {
+            tracing::debug!(key = ?key.code, "key pressed, going to the open dialog");
             return self.modal_key(modal, key, state);
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -243,35 +449,50 @@ impl Ui {
             self.ctrl_w = true;
             return None;
         }
-        if let Some(cmd) = self.view().focused().handle_key(key, state) {
+        let action = state.keys.action(&key);
+        tracing::debug!(
+            key = ?key.code,
+            modifiers = ?key.modifiers,
+            action = action.map(Action::name),
+            "key pressed"
+        );
+        let Some(action) = action else {
+            // View numbers are positional, so they stay out of the keymap.
+            return match key.code {
+                KeyCode::Char(c @ '1'..='9') => Some(Command::GotoView(c as usize - '1' as usize)),
+                _ => None,
+            };
+        };
+        if let Some(cmd) = self.view().focused().handle(action, state) {
             return Some(cmd);
         }
-        global_key(key)
+        global(action)
     }
 
     fn modal_key(&mut self, modal: Modal, key: KeyEvent, state: &mut AppState) -> Option<Command> {
         match modal {
             Modal::Help => None,
-            Modal::Confirm { action, .. } => {
-                matches!(key.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter)
-                    .then_some(Command::Perform(action))
+            Modal::Confirm { then, .. } => {
+                matches!(key.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter).then_some(then)
             }
             Modal::Picker {
                 placement,
                 mut index,
-            } => match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
+            } => match (key.code, state.keys.action(&key)) {
+                (_, Some(Action::Down)) => {
                     index = (index + 1) % REGISTRY.len();
                     self.modal = Some(Modal::Picker { placement, index });
                     None
                 }
-                KeyCode::Char('k') | KeyCode::Up => {
+                (_, Some(Action::Up)) => {
                     index = (index + REGISTRY.len() - 1) % REGISTRY.len();
                     self.modal = Some(Modal::Picker { placement, index });
                     None
                 }
-                KeyCode::Enter => Some(Command::Place(placement, REGISTRY[index].name)),
-                KeyCode::Esc | KeyCode::Char('q') => None,
+                (KeyCode::Enter, _) | (_, Some(Action::Select)) => {
+                    Some(Command::Place(placement, REGISTRY[index].name))
+                }
+                (KeyCode::Esc, _) | (_, Some(Action::Quit)) => None,
                 _ => {
                     self.modal = Some(Modal::Picker { placement, index });
                     None
@@ -293,6 +514,9 @@ impl Ui {
                             InputPurpose::Annotate if !buffer.trim().is_empty() => {
                                 Some(Command::Note(buffer.trim().to_string()))
                             }
+                            // Empty is meaningful for these: unschedule, back to the default.
+                            InputPurpose::Schedule => Some(Command::ScheduleTo(buffer)),
+                            InputPurpose::Estimate => Some(Command::SetEstimate(buffer)),
                             _ => None,
                         };
                     }
@@ -317,9 +541,13 @@ impl Ui {
         if let Some(row) = state.selected_row() {
             self.modal = Some(Modal::Confirm {
                 prompt: format!("{verb} {}?", row.item.reference),
-                action,
+                then: Command::Perform(action),
             });
         }
+    }
+
+    fn input(&mut self, purpose: InputPurpose, buffer: String) {
+        self.modal = Some(Modal::Input { purpose, buffer });
     }
 
     fn execute(
@@ -364,7 +592,7 @@ impl Ui {
             Command::Approve => self.confirm(&app.state, "Approve", ForgeAction::Approve),
             Command::Unapprove => self.confirm(&app.state, "Unapprove", ForgeAction::Unapprove),
             Command::Merge => self.confirm(&app.state, "Merge", ForgeAction::Merge),
-            Command::ClearTodo => app.perform(ForgeAction::MarkTodoDone),
+            Command::MarkDone => app.perform(ForgeAction::MarkDone),
             Command::Perform(action) => app.perform(action),
             Command::Filter => {
                 self.modal = Some(Modal::Input {
@@ -374,12 +602,62 @@ impl Ui {
             }
             Command::FilterEpic(epic) => app.state.set_epic_filter(epic),
             Command::ToggleWaiting => app.state.toggle_waiting(),
+            Command::ToggleChunks => app.state.toggle_chunks(),
             Command::ClearFilters => {
                 app.state.set_filter(String::new());
                 app.state.set_epic_filter(None);
             }
             Command::Help => self.modal = Some(Modal::Help),
-            Command::ShiftDay(days) => app.shift_day(days),
+            Command::LogDay(days) => app.shift_day(days),
+            Command::PlanDay(to) => app.move_plan_day(to),
+            Command::SelectKey(key) => app.state.select(key),
+            Command::Shift(days) => {
+                if let Some(key) = selected_key(app) {
+                    app.shift(&key, days)
+                }
+            }
+            Command::Reorder(delta) => {
+                if let Some(key) = selected_key(app) {
+                    app.reorder(&key, delta)
+                }
+            }
+            Command::Grab => {
+                if let Some(key) = selected_key(app) {
+                    app.toggle_grab(&key)
+                }
+            }
+            Command::Drop { day, at } => {
+                let day = day.unwrap_or(app.state.plan_day);
+                app.drop_grabbed(day, at)
+            }
+            Command::ScheduleAt if app.state.selected_row().is_some() => {
+                self.input(InputPurpose::Schedule, String::new())
+            }
+            // Starts empty: a pre-filled `2h` with `90m` typed after it would read as 3h30m.
+            Command::Estimate if app.state.selected_row().is_some() => {
+                self.input(InputPurpose::Estimate, String::new())
+            }
+            Command::ScheduleAt | Command::Estimate => app.state.notify("Nothing selected", true),
+            Command::ScheduleTo(input) => {
+                if let Some(key) = selected_key(app) {
+                    app.schedule_at(&key, &input)
+                }
+            }
+            Command::SetEstimate(input) => {
+                if let Some(key) = selected_key(app) {
+                    app.set_estimate(&key, &input)
+                }
+            }
+            Command::BreakDown => self.break_down(app, terminal)?,
+            Command::Delete if app.state.selected_row().is_some() => {
+                let row = app.state.selected_row().expect("checked above");
+                self.modal = Some(Modal::Confirm {
+                    prompt: format!("Delete \"{}\"?", row.item.title),
+                    then: Command::DeleteTask(row.item.key().to_string()),
+                });
+            }
+            Command::Delete => app.state.notify("Nothing selected", true),
+            Command::DeleteTask(key) => app.delete_task(&key),
             Command::FocusNext => self.view().cycle_focus(1),
             Command::FocusPrev => self.view().cycle_focus(-1),
             Command::Split(dir) => {
@@ -498,13 +776,8 @@ impl Ui {
                 if m.error { theme::BAD } else { theme::GOOD },
             ));
         } else {
-            let hints = self.view().focused().hints();
-            for (key, what) in
-                hints
-                    .iter()
-                    .chain(&[("Tab", "pane"), ("^w", "window"), ("?", "help")])
-            {
-                spans.push(Span::styled(*key, theme::KEY));
+            for (keys, what) in footer_entries(&state.keys, self.view().focused().hints()) {
+                spans.push(Span::styled(keys, theme::KEY));
                 spans.push(Span::styled(format!(" {what}  "), theme::DIM));
             }
         }
@@ -523,6 +796,18 @@ impl Ui {
                             .selected_row()
                             .map_or("", |r| r.item.reference.as_str());
                         format!(" What did you do on {what}? ")
+                    }
+                    InputPurpose::Schedule => {
+                        " Schedule for (fri, eow, today+3d, 2026-12-18; empty unschedules) "
+                            .to_string()
+                    }
+                    InputPurpose::Estimate => {
+                        let default = editor::format_estimate(state.plan.default_estimate());
+                        let now = state
+                            .selected_row()
+                            .and_then(|r| r.item.planning.estimate)
+                            .map_or(format!("{default}, the default"), editor::format_estimate);
+                        format!(" Estimate, now {now} (2h, 90m; empty means {default}) ")
                     }
                 };
                 let rect = centered(area, 60, 3);
@@ -582,52 +867,75 @@ impl Ui {
                 );
             }
             Modal::Help => {
-                let lines: Vec<Line> = KEYS
-                    .iter()
-                    .map(|(k, what)| {
+                let lines: Vec<Line> = help_entries(&state.keys)
+                    .into_iter()
+                    .map(|(keys, what)| {
                         Line::from(vec![
-                            Span::styled(format!("{k:<14}"), theme::KEY),
-                            Span::raw(*what),
+                            Span::styled(format!("{keys:<14}"), theme::KEY),
+                            Span::raw(what),
                         ])
                     })
                     .collect();
-                let rect = centered(area, 60, lines.len() as u16 + 2);
+                // Two columns when one doesn't fit, so nothing falls off a short terminal.
+                let columns = if lines.len() as u16 + 2 > area.height {
+                    2
+                } else {
+                    1
+                };
+                let per_column = lines.len().div_ceil(columns);
+                let rect = centered(area, 45 * columns as u16, per_column as u16 + 2);
+                let block = Block::bordered()
+                    .title(" Keys (any key closes) ")
+                    .border_style(theme::FOCUS);
+                let inner = block.inner(rect);
                 frame.render_widget(Clear, rect);
-                frame.render_widget(
-                    Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-                        Block::bordered()
-                            .title(" Keys (any key closes) ")
-                            .border_style(theme::FOCUS),
-                    ),
-                    rect,
-                );
+                frame.render_widget(block, rect);
+                let halves = Layout::horizontal(vec![Constraint::Fill(1); columns]).split(inner);
+                for (chunk, half) in lines.chunks(per_column).zip(halves.iter()) {
+                    frame.render_widget(Paragraph::new(chunk.to_vec()), *half);
+                }
             }
         }
     }
 }
 
-fn global_key(key: KeyEvent) -> Option<Command> {
-    Some(match key.code {
-        KeyCode::Char('q') => Command::Quit,
-        KeyCode::Char('r') => Command::Refresh,
-        KeyCode::Char('s') => Command::ToggleTracking,
-        KeyCode::Char('S') => Command::StopTracking,
-        KeyCode::Char('a') => Command::Annotate,
-        KeyCode::Char('o') | KeyCode::Enter => Command::Open,
-        KeyCode::Char('c') => Command::Comment,
-        KeyCode::Char('A') => Command::Approve,
-        KeyCode::Char('U') => Command::Unapprove,
-        KeyCode::Char('M') => Command::Merge,
-        KeyCode::Char('d') => Command::ClearTodo,
-        KeyCode::Char('/') => Command::Filter,
-        KeyCode::Esc => Command::ClearFilters,
-        KeyCode::Char('W') => Command::ToggleWaiting,
-        KeyCode::Char('?') => Command::Help,
-        KeyCode::Tab => Command::FocusNext,
-        KeyCode::BackTab => Command::FocusPrev,
-        KeyCode::Char('[') => Command::CycleView(-1),
-        KeyCode::Char(']') => Command::CycleView(1),
-        KeyCode::Char(c @ '1'..='9') => Command::GotoView(c as usize - '1' as usize),
+/// What an action means when the focused pane leaves it alone.
+fn global(action: Action) -> Option<Command> {
+    Some(match action {
+        Action::Quit => Command::Quit,
+        Action::Refresh => Command::Refresh,
+        Action::Track => Command::ToggleTracking,
+        Action::StopTracking => Command::StopTracking,
+        Action::Annotate => Command::Annotate,
+        Action::Open | Action::Select => Command::Open,
+        Action::Comment => Command::Comment,
+        Action::Approve => Command::Approve,
+        Action::Unapprove => Command::Unapprove,
+        Action::Merge => Command::Merge,
+        Action::MarkDone => Command::MarkDone,
+        Action::Filter => Command::Filter,
+        Action::ClearFilters => Command::ClearFilters,
+        Action::ToggleWaiting => Command::ToggleWaiting,
+        Action::ToggleChunks => Command::ToggleChunks,
+        Action::Help => Command::Help,
+        Action::FocusNext => Command::FocusNext,
+        Action::FocusPrev => Command::FocusPrev,
+        Action::PrevView => Command::CycleView(-1),
+        Action::NextView => Command::CycleView(1),
+        Action::Today => Command::PlanDay(DayMove::Today),
+        Action::ShiftEarlier => Command::Shift(-1),
+        Action::ShiftLater => Command::Shift(1),
+        Action::MoveDown => Command::Reorder(1),
+        Action::MoveUp => Command::Reorder(-1),
+        Action::Grab => Command::Grab,
+        Action::Drop => Command::Drop {
+            day: None,
+            at: None,
+        },
+        Action::ScheduleAt => Command::ScheduleAt,
+        Action::Estimate => Command::Estimate,
+        Action::BreakDown => Command::BreakDown,
+        Action::Delete => Command::Delete,
         _ => return None,
     })
 }
@@ -647,14 +955,37 @@ const MARKER: &str = "<!-- forgelink:";
 
 /// Hand the terminal to `$VISUAL`/`$EDITOR` for a longer text, like `git commit` does.
 fn edit_text(terminal: &mut DefaultTerminal, header: &str) -> Result<Option<String>> {
+    let initial = format!(
+        "\n\n{MARKER} {header}\n     This block is removed. Save an empty file to cancel. -->\n"
+    );
+    let Some(text) = edit_file(terminal, &initial, ".md")? else {
+        return Ok(None);
+    };
+    let text = match text.find(MARKER) {
+        Some(start) => {
+            let end = text[start..]
+                .find("-->")
+                .map_or(text.len(), |e| start + e + 3);
+            format!("{}{}", &text[..start], &text[end..])
+        }
+        None => text,
+    };
+    let text = text.trim();
+    Ok((!text.is_empty()).then(|| text.to_string()))
+}
+
+/// Edit `initial` in `$VISUAL`/`$EDITOR` and return the saved text, or `None` when the editor
+/// exits with an error (`:cq` in vim), which is how to back out.
+fn edit_file(
+    terminal: &mut DefaultTerminal,
+    initial: &str,
+    suffix: &str,
+) -> Result<Option<String>> {
     let mut file = tempfile::Builder::new()
         .prefix("forgelink-")
-        .suffix(".md")
+        .suffix(suffix)
         .tempfile()?;
-    writeln!(
-        file,
-        "\n\n{MARKER} {header}\n     This block is removed. Save an empty file to cancel. -->"
-    )?;
+    file.write_all(initial.as_bytes())?;
     file.flush()?;
 
     let editor = std::env::var("VISUAL")
@@ -673,19 +1004,83 @@ fn edit_text(terminal: &mut DefaultTerminal, header: &str) -> Result<Option<Stri
     execute!(std::io::stdout(), EnterAlternateScreen)?;
     terminal.clear()?;
 
-    if !status?.success() {
+    let status = status?;
+    tracing::debug!(%editor, ?status, "editor closed");
+    if !status.success() {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(file.path())?;
-    let text = match text.find(MARKER) {
-        Some(start) => {
-            let end = text[start..]
-                .find("-->")
-                .map_or(text.len(), |e| start + e + 3);
-            format!("{}{}", &text[..start], &text[end..])
+    Ok(Some(std::fs::read_to_string(file.path())?))
+}
+
+/// The selected row's key, or a notice that nothing is selected.
+fn selected_key(app: &mut App) -> Option<String> {
+    let key = app.state.selected.clone();
+    if key.is_none() {
+        app.state.notify("Nothing selected", true);
+    }
+    key
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::keys::Binding;
+
+    fn find(entries: &[(String, &str)], what: &str) -> Option<String> {
+        entries
+            .iter()
+            .find(|(_, w)| *w == what)
+            .map(|(k, _)| k.clone())
+    }
+
+    #[test]
+    fn the_example_and_default_views_build_with_plan_first() {
+        let cfg: crate::config::Config = toml::from_str(crate::config::EXAMPLE).unwrap();
+        for specs in [cfg.views, default_views()] {
+            assert_eq!(specs[0].name, "Plan");
+            for spec in &specs {
+                View::from_spec(spec).unwrap_or_else(|e| panic!("{}: {e:#}", spec.name));
+            }
         }
-        None => text,
-    };
-    let text = text.trim();
-    Ok((!text.is_empty()).then(|| text.to_string()))
+    }
+
+    #[test]
+    fn help_and_footer_show_whatever_is_bound() {
+        let defaults = Keymap::default();
+        let help = help_entries(&defaults);
+        assert_eq!(
+            find(&help, "move / scroll (arrows too)").as_deref(),
+            Some("h/n/e/i")
+        );
+        assert_eq!(find(&help, "tables: invert the sort").as_deref(), Some("="));
+        assert_eq!(find(&help, "close pane").as_deref(), Some("^w c"));
+
+        let hints: &[panes::Hint] = &[(&[Action::Down, Action::Up], "scroll")];
+        let footer = footer_entries(&defaults, hints);
+        assert_eq!(
+            footer,
+            [
+                ("n/e".to_string(), "scroll"),
+                ("Tab".to_string(), "pane"),
+                ("?".to_string(), "help"),
+                ("^w".to_string(), "window"),
+            ]
+        );
+
+        let qwerty = Keymap::new(&HashMap::from([
+            (Action::Down, Binding::One("j".into())),
+            (Action::Up, Binding::One("k".into())),
+            (Action::Help, Binding::Many(vec![])),
+        ]))
+        .unwrap();
+        assert_eq!(
+            find(&help_entries(&qwerty), "move / scroll (arrows too)").as_deref(),
+            Some("h/j/k/i")
+        );
+        let footer = footer_entries(&qwerty, hints);
+        assert_eq!(find(&footer, "scroll").as_deref(), Some("j/k"));
+        assert_eq!(find(&footer, "help"), None, "unbound, so not offered");
+    }
 }

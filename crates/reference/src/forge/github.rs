@@ -1,7 +1,7 @@
 //! GitHub REST. https://docs.github.com/en/rest
 //!
-//! Lists come from the search API, which covers every repo I can see, and TODOs are
-//! notifications. Set `host` for GitHub Enterprise; it defaults to github.com.
+//! Lists come from the search API, which covers every repo I can see. Set `host` for GitHub
+//! Enterprise; it defaults to github.com.
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -96,30 +96,6 @@ struct IssueComment {
     user: Option<User>,
 }
 
-#[derive(Deserialize)]
-struct Notification {
-    id: String,
-    reason: String,
-    updated_at: DateTime<Utc>,
-    subject: Subject,
-    repository: Repository,
-}
-
-#[derive(Deserialize)]
-struct Subject {
-    title: String,
-    /// API URL of the issue/PR, or null for things like check suites.
-    url: Option<String>,
-    #[serde(rename = "type")]
-    kind: String,
-}
-
-#[derive(Deserialize)]
-struct Repository {
-    full_name: String,
-    html_url: String,
-}
-
 impl GitHub {
     pub fn new(cfg: &ForgeConfig) -> Result<Self> {
         let (api, web) = match cfg.host.as_deref() {
@@ -209,7 +185,6 @@ impl GitHub {
                 ItemKind::Issue
             },
             roles: vec![role],
-            todo: None,
             reference: format!("{}{sigil}{}", repo.first().unwrap_or(&""), item.number),
             remote: RemoteId {
                 project: full_name.clone(),
@@ -226,6 +201,7 @@ impl GitHub {
             epic: None,
             start_date: None,
             due_date: None,
+            planning: Planning::default(),
         }
     }
 
@@ -292,64 +268,6 @@ impl GitHub {
         item
     }
 
-    fn notification_item(&self, n: Notification) -> WorkItem {
-        // API URL → web URL: .../repos/o/r/pulls/12 → https://github.com/o/r/pull/12
-        let url = n
-            .subject
-            .url
-            .as_deref()
-            .and_then(|u| u.split_once("/repos/"))
-            .map(|(_, path)| format!("{}/{}", self.web, path.replacen("/pulls/", "/pull/", 1)))
-            .unwrap_or_else(|| n.repository.html_url.clone());
-        let number = url
-            .rsplit('/')
-            .next()
-            .and_then(|n| n.parse().ok())
-            .unwrap_or_default();
-        let (kind, sigil) = match n.subject.kind.as_str() {
-            "PullRequest" => (ItemKind::MergeRequest, "!"),
-            "Issue" => (ItemKind::Issue, "#"),
-            _ => (ItemKind::Other, ""),
-        };
-        let repo = n
-            .repository
-            .full_name
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_string();
-        let reference = if number > 0 {
-            format!("{repo}{sigil}{number}")
-        } else {
-            format!("{repo} {}", n.subject.kind)
-        };
-        WorkItem {
-            forge: self.name.clone(),
-            kind,
-            roles: vec![],
-            todo: Some(TodoInfo {
-                id: n.id,
-                reason: notification_reason(&n.reason),
-            }),
-            remote: RemoteId {
-                project: n.repository.full_name.clone(),
-                number,
-            },
-            reference,
-            project: n.repository.full_name,
-            title: n.subject.title,
-            url,
-            author: String::new(),
-            state: "open".into(),
-            labels: vec![],
-            updated_at: n.updated_at,
-            mr: None,
-            epic: None,
-            start_date: None,
-            due_date: None,
-        }
-    }
-
     async fn write(
         &self,
         method: reqwest::Method,
@@ -379,17 +297,6 @@ fn summarise_checks(runs: &[CheckRun]) -> Option<PipelineState> {
     })
 }
 
-fn notification_reason(reason: &str) -> TodoReason {
-    match reason {
-        "review_requested" => TodoReason::ReviewRequested,
-        "assign" => TodoReason::Assigned,
-        "mention" | "team_mention" => TodoReason::Mentioned,
-        "author" | "comment" => TodoReason::DirectlyAddressed,
-        "approval_requested" => TodoReason::ApprovalRequired,
-        other => TodoReason::Other(other.to_string()),
-    }
-}
-
 #[async_trait]
 impl Forge for GitHub {
     fn name(&self) -> &str {
@@ -398,7 +305,7 @@ impl Forge for GitHub {
 
     async fn fetch(&self) -> Result<Vec<WorkItem>> {
         let me = self.me().await?.to_string();
-        let (issues, authored, assigned, reviewing, notifications) = tokio::try_join!(
+        let (issues, authored, assigned, reviewing) = tokio::try_join!(
             self.search(
                 format!("is:open is:issue archived:false assignee:{me}"),
                 Role::Assignee
@@ -415,7 +322,6 @@ impl Forge for GitHub {
                 format!("is:open is:pr archived:false review-requested:{me}"),
                 Role::Reviewer
             ),
-            self.get::<Vec<Notification>>("/notifications?per_page=100"),
         )?;
 
         let mut items = merge_duplicates(
@@ -431,7 +337,6 @@ impl Forge for GitHub {
             .collect()
             .await;
         items.extend(issues);
-        items.extend(notifications.into_iter().map(|n| self.notification_item(n)));
         Ok(items)
     }
 
@@ -441,18 +346,10 @@ impl Forge for GitHub {
         let n = item.remote.number;
         let is_pr = item.kind == ItemKind::MergeRequest;
         match action {
-            ForgeAction::MarkTodoDone => {
-                let Some(todo) = &item.todo else {
-                    bail!("{} has no unread notification", item.reference)
-                };
-                // DELETE marks the thread as done (not merely read).
-                self.send(
-                    Method::DELETE,
-                    &format!("/notifications/threads/{}", todo.id),
-                    None,
-                )
-                .await?;
-            }
+            ForgeAction::MarkDone => bail!(
+                "only tasks are marked done – close {} on GitHub",
+                item.reference
+            ),
             ForgeAction::Comment(_) if n == 0 => bail!("can only comment on issues and PRs"),
             ForgeAction::Comment(body) => {
                 self.write(
@@ -489,7 +386,7 @@ impl Forge for GitHub {
     /// The conversation tab only: PRs are issues to this endpoint, so it covers both, but inline
     /// review comments live elsewhere (`/pulls/{n}/comments`) and aren't shown.
     async fn comments(&self, item: &WorkItem) -> Result<Vec<Comment>> {
-        if item.kind == ItemKind::Other || item.remote.number == 0 {
+        if item.remote.number == 0 {
             return Ok(vec![]);
         }
         // This endpoint only sorts oldest first, so take the tail of the first 100.

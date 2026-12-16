@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 
 use super::layout::{LayoutSpec, Node, PaneId, SplitDir};
 use super::panes::{self, Pane};
@@ -20,13 +20,17 @@ impl View {
     pub fn from_spec(spec: &ViewSpec) -> Result<View> {
         let mut panes = HashMap::new();
         let mut next_id = 0;
-        let root = spec.layout.build(&mut |name| {
-            let pane = panes::create(name)
-                .ok_or_else(|| anyhow!("view '{}': unknown pane '{name}'", spec.name))?;
-            panes.insert(next_id, pane);
-            next_id += 1;
-            Ok(next_id - 1)
-        })?;
+        let root = spec
+            .layout
+            .build(&mut |name| {
+                let pane = panes::create(name)
+                    .ok_or_else(|| anyhow!("view '{}': unknown pane '{name}'", spec.name))?;
+                panes.insert(next_id, pane);
+                next_id += 1;
+                Ok(next_id - 1)
+            })
+            .with_context(|| format!("view '{}'", spec.name))?;
+        tracing::debug!(view = %spec.name, layout = ?root, "built view");
         let focus = root.leaves()[0];
         Ok(View {
             name: spec.name.clone(),

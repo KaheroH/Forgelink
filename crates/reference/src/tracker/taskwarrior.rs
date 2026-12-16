@@ -1,12 +1,14 @@
 //! Taskwarrior through its CLI.
 //!
-//! Tasks are found by a `forgeurl` UDA. Rather than asking you to define it in `.taskrc`, every
-//! call passes the definition as `rc.` overrides, so there is no setup step.
+//! Tasks are found by a `forgeurl` UDA, and planning lives in three more: `estimate`, `planorder`
+//! and `forgeparent`. Rather than asking you to define them in `.taskrc`, every call passes the
+//! definitions as `rc.` overrides, so there is no setup step.
 
 use anyhow::{Context, Result, bail};
 use chrono::{Local, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncWriteExt, process::Command};
+use tracing::{debug, instrument};
 use uuid::Uuid;
 
 use crate::model::WorkItem;
@@ -16,6 +18,12 @@ const OVERRIDES: &[&str] = &[
     "rc.verbose=nothing",
     "rc.uda.forgeurl.type=string",
     "rc.uda.forgeurl.label=Forge URL",
+    "rc.uda.estimate.type=duration",
+    "rc.uda.estimate.label=Estimate",
+    "rc.uda.planorder.type=numeric",
+    "rc.uda.planorder.label=Plan order",
+    "rc.uda.forgeparent.type=string",
+    "rc.uda.forgeparent.label=Forge parent",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,10 +45,24 @@ pub struct Task {
     pub priority: Option<String>,
     #[serde(default, skip_serializing)]
     pub modified: Option<String>,
+    /// When it was completed or deleted.
+    #[serde(default, skip_serializing)]
+    pub end: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<String>,
+    /// The do-date, in the same compact format as `due`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<String>,
+    /// An ISO 8601 duration such as `PT1H30M`; see `parse_duration`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planorder: Option<f64>,
+    /// URL of the issue or MR this task is a chunk of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forgeparent: Option<String>,
     #[serde(default, skip_serializing)]
     pub annotations: Vec<Annotation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +84,89 @@ fn stamp(date: NaiveDate, time: NaiveTime) -> Option<String> {
             .format("%Y%m%dT%H%M%SZ")
             .to_string(),
     )
+}
+
+/// Local midnight at the start of `date`, which is how a bare `scheduled:2026-12-18` is stored.
+/// Falls back to the plain date on the rare day midnight doesn't exist (a DST jump at 00:00).
+fn day_stamp(date: NaiveDate) -> String {
+    stamp(date, NaiveTime::MIN).unwrap_or_else(|| date.to_string())
+}
+
+/// An estimate the way `task export` writes it, which `modify` and `import` also accept.
+pub fn iso_duration(d: chrono::Duration) -> String {
+    let minutes = d.num_minutes().max(1);
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("PT{m}M"),
+        (h, 0) => format!("PT{h}H"),
+        (h, m) => format!("PT{h}H{m}M"),
+    }
+}
+
+/// Read `task calc` output for a date expression. Dates come back as a local
+/// `2026-12-18T00:00:00`; anything else – `P3D` for `+3d`, or the input echoed back for nonsense –
+/// isn't a date.
+pub fn parse_calc(out: &str) -> Option<NaiveDate> {
+    let out = out.trim();
+    if out.len() < 10 || !matches!(out.as_bytes().get(10), None | Some(b'T')) {
+        return None;
+    }
+    out[..10].parse().ok()
+}
+
+/// A change to a task's plan. A `None` field is left alone; `Some(None)` clears it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlanEdit {
+    pub scheduled: Option<Option<NaiveDate>>,
+    pub estimate: Option<Option<chrono::Duration>>,
+    pub order: Option<Option<f64>>,
+    pub description: Option<String>,
+}
+
+impl PlanEdit {
+    pub fn is_empty(&self) -> bool {
+        *self == PlanEdit::default()
+    }
+
+    /// `modify` arguments. The description goes last, after `--`, so nothing in it is read as an
+    /// attribute.
+    pub fn args(&self) -> Vec<String> {
+        let mut args = vec![];
+        if let Some(scheduled) = self.scheduled {
+            args.push(format!(
+                "scheduled:{}",
+                scheduled.map(day_stamp).unwrap_or_default()
+            ));
+        }
+        if let Some(estimate) = self.estimate {
+            args.push(format!(
+                "estimate:{}",
+                estimate.map(iso_duration).unwrap_or_default()
+            ));
+        }
+        if let Some(order) = self.order {
+            args.push(format!(
+                "planorder:{}",
+                order.map(|o| o.to_string()).unwrap_or_default()
+            ));
+        }
+        if let Some(description) = &self.description {
+            args.push("--".into());
+            args.push(description.clone());
+        }
+        args
+    }
+}
+
+/// A task forgelink creates: a chunk of an issue, or a plain task.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NewTask {
+    pub description: String,
+    pub project: Option<String>,
+    pub scheduled: Option<NaiveDate>,
+    pub estimate: Option<chrono::Duration>,
+    pub order: Option<f64>,
+    /// URL of the issue or MR it's a chunk of.
+    pub parent: Option<String>,
 }
 
 /// The end of the due day, so the task turns overdue when the day is over rather than as it
@@ -89,6 +194,34 @@ pub fn date_changes(task: &Task, item: &WorkItem, today: NaiveDate) -> Vec<Strin
     changes
 }
 
+/// Read a `duration` UDA as `task export` writes it: ISO 8601, e.g. `PT2H`, `PT1H30M`, `P1D`.
+/// Months and years are refused, since their length depends on the date. A day is 24 hours,
+/// which is what Taskwarrior means by one.
+pub fn parse_duration(iso: &str) -> Option<chrono::Duration> {
+    let rest = iso.strip_prefix('P')?;
+    let (date, time) = rest.split_once('T').unwrap_or((rest, ""));
+    let mut seconds: i64 = 0;
+    for (part, units) in [
+        (date, &[('W', 604_800), ('D', 86_400)][..]),
+        (time, &[('H', 3_600), ('M', 60), ('S', 1)][..]),
+    ] {
+        let mut number = String::new();
+        for c in part.chars() {
+            if c.is_ascii_digit() {
+                number.push(c);
+                continue;
+            }
+            let (_, scale) = units.iter().find(|(unit, _)| *unit == c)?;
+            seconds += number.parse::<i64>().ok()? * scale;
+            number.clear();
+        }
+        if !number.is_empty() {
+            return None;
+        }
+    }
+    (rest != "T" && !rest.is_empty()).then(|| chrono::Duration::seconds(seconds))
+}
+
 /// Matches waiting tasks too. Since Taskwarrior 3 those drop out of `status:pending`, even
 /// though `export` reports them as pending.
 const OPEN: &[&str] = &["(", "status:pending", "or", "status:waiting", ")"];
@@ -98,7 +231,16 @@ pub struct Taskwarrior {
 }
 
 impl Taskwarrior {
+    /// The `rc.` overrides are left out of the logged args: they are the same on every call.
+    #[instrument(
+        name = "task",
+        level = "debug",
+        skip(self, stdin),
+        fields(stdin_bytes = stdin.map_or(0, <[u8]>::len)),
+        err
+    )]
     async fn run(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String> {
+        let started = std::time::Instant::now();
         let mut cmd = Command::new("task");
         cmd.args(OVERRIDES).args(args).kill_on_drop(true);
         cmd.stdin(if stdin.is_some() {
@@ -116,6 +258,12 @@ impl Taskwarrior {
             pipe.write_all(input).await?;
         }
         let out = child.wait_with_output().await?;
+        debug!(
+            status = %out.status,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            stdout_bytes = out.stdout.len(),
+            "task exited"
+        );
         if !out.status.success() {
             bail!(
                 "task {}: {}",
@@ -162,6 +310,22 @@ impl Taskwarrior {
         self.export(&filter).await
     }
 
+    /// Plain tasks finished on or after `since`, to show as done on the plan, plus every
+    /// finished chunk however old, so an issue's `3/5 chunks` counts all of them.
+    pub async fn completed_since(&self, since: NaiveDate) -> Result<Vec<Task>> {
+        let after = format!("end.after:{since}");
+        self.export(&[
+            "forgeurl:",
+            "status:completed",
+            "(",
+            &after,
+            "or",
+            "forgeparent.any:",
+            ")",
+        ])
+        .await
+    }
+
     pub async fn done(&self, uuid: Uuid) -> Result<()> {
         self.run(&[&uuid.to_string(), "done"], None).await.map(drop)
     }
@@ -203,8 +367,13 @@ impl Taskwarrior {
             id: None,
             priority: None,
             modified: None,
+            end: None,
             due: due_stamp(item),
             wait: wait_stamp(item, Local::now().date_naive()),
+            scheduled: None,
+            estimate: None,
+            planorder: None,
+            forgeparent: None,
             annotations: vec![],
             forgeurl: Some(item.url.clone()),
         };
@@ -214,6 +383,63 @@ impl Taskwarrior {
         )
         .await?;
         Ok(task)
+    }
+
+    /// Apply a plan change. An empty one runs nothing.
+    pub async fn edit(&self, uuid: Uuid, edit: &PlanEdit) -> Result<()> {
+        if edit.is_empty() {
+            return Ok(());
+        }
+        self.modify(uuid, &edit.args()).await
+    }
+
+    /// Delete a task. Taskwarrior keeps it with status `deleted`, so it can be brought back.
+    pub async fn delete(&self, uuid: Uuid) -> Result<()> {
+        self.run(&[&uuid.to_string(), "delete"], None)
+            .await
+            .map(drop)
+    }
+
+    /// What day a date expression (`fri`, `eow`, `today+3d`) means, asked of Taskwarrior itself
+    /// so it means the same as on the command line.
+    pub async fn resolve_date(&self, expr: &str) -> Result<NaiveDate> {
+        let out = self.run(&["calc", expr], None).await?;
+        let date = parse_calc(&out).with_context(|| {
+            format!("`{expr}` isn't a date Taskwarrior understands (try fri, eow or today+3d)")
+        })?;
+        debug!(expr, %date, "resolved the date");
+        Ok(date)
+    }
+
+    /// Create a task, tagged as ours. Through `import`, like `find_or_create`, so the
+    /// description is never parsed for attributes.
+    pub async fn create(&self, new: &NewTask) -> Result<Uuid> {
+        let task = Task {
+            uuid: Uuid::new_v4(),
+            id: None,
+            description: new.description.clone(),
+            status: "pending".into(),
+            project: new.project.clone(),
+            tags: vec![self.tag.clone()],
+            start: None,
+            priority: None,
+            modified: None,
+            end: None,
+            due: None,
+            wait: None,
+            scheduled: new.scheduled.map(day_stamp),
+            estimate: new.estimate.map(iso_duration),
+            planorder: new.order,
+            forgeparent: new.parent.clone(),
+            annotations: vec![],
+            forgeurl: None,
+        };
+        self.run(
+            &["import", "-"],
+            Some(serde_json::to_string(&task)?.as_bytes()),
+        )
+        .await?;
+        Ok(task.uuid)
     }
 
     pub async fn start(&self, uuid: Uuid) -> Result<()> {
@@ -251,6 +477,34 @@ fn expand(path: &str) -> std::path::PathBuf {
     }
 }
 
+/// Point `task` and `timew` at a throwaway database for the rest of the test process, so the
+/// live tests can never touch real data. Every live test calls this first; they share it.
+#[cfg(test)]
+pub(crate) fn sandbox() {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join("taskrc");
+        let timew = dir.path().join("timew");
+        std::fs::create_dir(&timew).unwrap();
+        std::fs::write(
+            &rc,
+            format!(
+                "data.location={}\nnews.version=9.9.9\n",
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        // SAFETY: set once, before any live test spawns `task` or `timew`.
+        unsafe {
+            std::env::set_var("TASKRC", &rc);
+            std::env::set_var("TASKDATA", dir.path());
+            std::env::set_var("TIMEWARRIORDB", &timew);
+        }
+        dir
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,8 +521,13 @@ mod tests {
             id: None,
             priority: None,
             modified: None,
+            end: None,
             due: None,
             wait: None,
+            scheduled: None,
+            estimate: None,
+            planorder: None,
+            forgeparent: None,
             annotations: vec![],
             forgeurl: None,
         }
@@ -294,6 +553,210 @@ mod tests {
         t.due = due_stamp(&item);
         t.wait = wait_stamp(&item, today);
         assert!(date_changes(&t, &item, today).is_empty(), "already in step");
+    }
+
+    #[test]
+    fn forge_dates_never_touch_the_do_date() {
+        let today: NaiveDate = "2026-11-24".parse().unwrap();
+        let mut item = sample("u");
+        item.due_date = Some("2026-12-31".parse().unwrap());
+        item.start_date = Some("2026-12-01".parse().unwrap());
+        let mut t = task();
+        t.scheduled = Some("20261126T060000Z".into());
+        let changes = date_changes(&t, &item, today);
+        assert!(!changes.is_empty(), "due and wait still sync");
+        assert!(
+            changes.iter().all(|c| !c.starts_with("scheduled")),
+            "the plan is mine, the forge only owns the deadline: {changes:?}"
+        );
+    }
+
+    #[test]
+    fn plan_edits_become_modify_arguments() {
+        let edit = PlanEdit {
+            scheduled: Some(Some("2026-12-18".parse().unwrap())),
+            estimate: Some(Some(chrono::Duration::minutes(90))),
+            order: Some(Some(12.5)),
+            description: Some("rename project:x".into()),
+        };
+        let args = edit.args();
+        assert!(
+            args[0].starts_with("scheduled:20261218T")
+                || args[0].starts_with("scheduled:20261217T")
+        );
+        assert_eq!(
+            args[1..],
+            [
+                "estimate:PT1H30M",
+                "planorder:12.5",
+                "--",
+                "rename project:x"
+            ]
+        );
+
+        let clear = PlanEdit {
+            scheduled: Some(None),
+            estimate: Some(None),
+            order: Some(None),
+            description: None,
+        };
+        assert_eq!(clear.args(), ["scheduled:", "estimate:", "planorder:"]);
+        assert!(PlanEdit::default().args().is_empty() && PlanEdit::default().is_empty());
+    }
+
+    #[test]
+    fn iso_durations_read_back() {
+        for minutes in [45, 60, 90, 600] {
+            let d = chrono::Duration::minutes(minutes);
+            assert_eq!(parse_duration(&iso_duration(d)), Some(d));
+        }
+    }
+
+    #[test]
+    fn only_dates_count_from_task_calc() {
+        let day: NaiveDate = "2026-12-18".parse().unwrap();
+        assert_eq!(parse_calc("2026-12-18T00:00:00\n"), Some(day));
+        assert_eq!(parse_calc("2026-12-18"), Some(day));
+        assert_eq!(parse_calc("P3D\n"), None, "+3d is a duration");
+        assert_eq!(parse_calc("nonsense"), None);
+        assert_eq!(parse_calc("2026-12-18junk"), None);
+    }
+
+    /// Runs the real `task` against a throwaway database:
+    /// `cargo test -p forgelink-reference -- --ignored`.
+    #[tokio::test]
+    #[ignore = "needs Taskwarrior installed"]
+    async fn taskwarrior_round_trip() {
+        sandbox();
+        let tw = Taskwarrior {
+            tag: "forgelink".into(),
+        };
+        let day: NaiveDate = "2026-12-17".parse().unwrap();
+        let uuid = tw
+            .create(&NewTask {
+                description: "write tests +x project:y".into(),
+                project: Some("infra".into()),
+                scheduled: Some(day),
+                estimate: Some(chrono::Duration::minutes(90)),
+                order: Some(10.0),
+                parent: Some("https://x/issues/12".into()),
+            })
+            .await
+            .unwrap();
+        let item = crate::forge::taskwarrior::task_item(
+            tw.export(&[&uuid.to_string()])
+                .await
+                .unwrap()
+                .pop()
+                .unwrap(),
+        );
+        assert_eq!(
+            item.title, "write tests +x project:y",
+            "not parsed for attributes"
+        );
+        assert_eq!(item.project, "infra");
+        assert_eq!(item.planning.scheduled, Some(day));
+        assert_eq!(item.planning.estimate, Some(chrono::Duration::minutes(90)));
+        assert_eq!(item.planning.order, Some(10.0));
+        assert_eq!(item.planning.parent.as_deref(), Some("https://x/issues/12"));
+
+        let later: NaiveDate = "2026-12-21".parse().unwrap();
+        tw.edit(
+            uuid,
+            &PlanEdit {
+                scheduled: Some(Some(later)),
+                estimate: Some(None),
+                order: Some(Some(-2.5)),
+                description: Some("write more tests project:z".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let item = crate::forge::taskwarrior::task_item(
+            tw.export(&[&uuid.to_string()])
+                .await
+                .unwrap()
+                .pop()
+                .unwrap(),
+        );
+        assert_eq!(item.title, "write more tests project:z");
+        assert_eq!(
+            item.project, "infra",
+            "the description's project:z stayed text"
+        );
+        assert_eq!(item.planning.scheduled, Some(later));
+        assert_eq!(item.planning.estimate, None);
+        assert_eq!(item.planning.order, Some(-2.5));
+
+        assert!(tw.resolve_date("2026-12-18").await.is_ok());
+        assert!(tw.resolve_date("fri").await.is_ok());
+        assert!(tw.resolve_date("+3d").await.is_err());
+        assert!(tw.resolve_date("nonsense").await.is_err());
+
+        // Finished long ago (as far as `since` is concerned): only the chunk still comes back.
+        let plain = tw
+            .create(&NewTask {
+                description: "plain".into(),
+                ..NewTask::default()
+            })
+            .await
+            .unwrap();
+        tw.done(plain).await.unwrap();
+        let chunk = tw
+            .create(&NewTask {
+                description: "old chunk".into(),
+                parent: Some("https://x/issues/12".into()),
+                ..NewTask::default()
+            })
+            .await
+            .unwrap();
+        tw.done(chunk).await.unwrap();
+        let tomorrow = chrono::Local::now().date_naive() + chrono::Duration::days(1);
+        let old: Vec<Uuid> = tw
+            .completed_since(tomorrow)
+            .await
+            .unwrap()
+            .iter()
+            .map(|t| t.uuid)
+            .collect();
+        assert!(old.contains(&chunk), "finished chunks always come back");
+        assert!(
+            !old.contains(&plain),
+            "finished plain tasks only within the window"
+        );
+        let today = chrono::Local::now().date_naive() - chrono::Duration::days(1);
+        assert!(
+            tw.completed_since(today)
+                .await
+                .unwrap()
+                .iter()
+                .any(|t| t.uuid == plain)
+        );
+
+        tw.delete(uuid).await.unwrap();
+        let task = tw
+            .export(&[&uuid.to_string()])
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(task.status, "deleted");
+    }
+
+    #[test]
+    fn parses_taskwarrior_durations() {
+        let h = chrono::Duration::hours;
+        assert_eq!(parse_duration("PT2H"), Some(h(2)));
+        assert_eq!(
+            parse_duration("PT1H30M"),
+            Some(h(1) + chrono::Duration::minutes(30))
+        );
+        assert_eq!(parse_duration("P1DT2H"), Some(h(26)));
+        assert_eq!(parse_duration("P1W"), Some(h(168)));
+        assert_eq!(parse_duration("PT45S"), Some(chrono::Duration::seconds(45)));
+        for bad in ["", "P", "PT", "2h", "P1M", "PT1H3", "PTXH"] {
+            assert_eq!(parse_duration(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

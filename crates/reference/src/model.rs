@@ -3,7 +3,7 @@
 //! Every forge converts its own API shapes into a `WorkItem`, so nothing outside `forge/` ever
 //! sees a GitLab or GitHub type. Adding a forge means producing these, nothing more.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 
 /// Plain tasks have no web page, so their key is made up: `task:<uuid>`.
 pub const TASK_URL: &str = "task:";
@@ -12,8 +12,6 @@ pub const TASK_URL: &str = "task:";
 pub enum ItemKind {
     Issue,
     MergeRequest,
-    /// A TODO/notification whose target is neither an issue nor an MR (commit, epic, release…).
-    Other,
     /// A Taskwarrior task with no forge behind it.
     Task,
 }
@@ -23,7 +21,6 @@ impl ItemKind {
         match self {
             ItemKind::Issue => "ISS",
             ItemKind::MergeRequest => "MR",
-            ItemKind::Other => "•",
             ItemKind::Task => "TSK",
         }
     }
@@ -32,7 +29,6 @@ impl ItemKind {
         match self {
             ItemKind::Issue => "issue",
             ItemKind::MergeRequest => "mr",
-            ItemKind::Other => "other",
             ItemKind::Task => "task",
         }
     }
@@ -54,42 +50,6 @@ pub enum Role {
 pub struct RemoteId {
     pub project: String,
     pub number: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TodoReason {
-    ReviewRequested,
-    Assigned,
-    Mentioned,
-    DirectlyAddressed,
-    BuildFailed,
-    Unmergeable,
-    ApprovalRequired,
-    MarkedByMe,
-    Other(String),
-}
-
-impl TodoReason {
-    pub fn describe(&self) -> String {
-        match self {
-            TodoReason::ReviewRequested => "review requested".into(),
-            TodoReason::Assigned => "assigned to you".into(),
-            TodoReason::Mentioned => "you were mentioned".into(),
-            TodoReason::DirectlyAddressed => "you were addressed directly".into(),
-            TodoReason::BuildFailed => "pipeline failed".into(),
-            TodoReason::Unmergeable => "can no longer be merged".into(),
-            TodoReason::ApprovalRequired => "your approval is required".into(),
-            TodoReason::MarkedByMe => "you added this TODO".into(),
-            TodoReason::Other(s) => s.replace('_', " "),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TodoInfo {
-    /// GitLab todo id or GitHub notification thread id.
-    pub id: String,
-    pub reason: TodoReason,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,7 +145,6 @@ pub struct WorkItem {
     pub forge: String,
     pub kind: ItemKind,
     pub roles: Vec<Role>,
-    pub todo: Option<TodoInfo>,
     pub remote: RemoteId,
     /// Short human reference, e.g. `infra!412` or `forgelink#3`.
     pub reference: String,
@@ -203,7 +162,25 @@ pub struct WorkItem {
     pub epic: Option<String>,
     /// Before this date the item is waiting: hidden in the list, and `wait`ing in Taskwarrior.
     pub start_date: Option<NaiveDate>,
+    /// The deadline. Also the do-date when nothing is scheduled; see `do_date`.
     pub due_date: Option<NaiveDate>,
+    pub planning: Planning,
+}
+
+/// How I mean to do an item, as Taskwarrior holds it. Forges never fill this in, and only
+/// tasks – chunks of an issue, or plain tasks – carry it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Planning {
+    /// The day I mean to do it: Taskwarrior's `scheduled`.
+    pub scheduled: Option<NaiveDate>,
+    /// How long it should take. `None` means the configured default.
+    pub estimate: Option<Duration>,
+    /// Position within its day, lowest first. `None` sorts after every ordered task.
+    pub order: Option<f64>,
+    /// Key of the issue or MR this task is a chunk of, from the `forgeparent` UDA.
+    pub parent: Option<String>,
+    /// The day it was finished, for a completed task. Such tasks only show as done on the plan.
+    pub completed: Option<NaiveDate>,
 }
 
 impl WorkItem {
@@ -214,6 +191,11 @@ impl WorkItem {
 
     pub fn repo_name(&self) -> &str {
         self.project.rsplit('/').next().unwrap_or(&self.project)
+    }
+
+    /// A finished task, kept only so the plan can show what got done.
+    pub fn is_done(&self) -> bool {
+        self.planning.completed.is_some()
     }
 
     pub fn is_open(&self) -> bool {
@@ -237,9 +219,15 @@ impl WorkItem {
         self.url.strip_prefix(TASK_URL)?.parse().ok()
     }
 
-    /// Not to be worked on yet. A pending TODO overrides that: someone wants an answer now.
+    /// Not to be worked on yet: its start date is still ahead.
     pub fn is_waiting(&self, today: NaiveDate) -> bool {
-        self.todo.is_none() && self.start_date.is_some_and(|d| d > today)
+        self.start_date.is_some_and(|d| d > today)
+    }
+
+    /// The day I mean to work on it: `scheduled`, falling back to `due` when nothing is
+    /// scheduled. Moving an item always writes `scheduled`, so `due` stays the deadline.
+    pub fn do_date(&self) -> Option<NaiveDate> {
+        self.planning.scheduled.or(self.due_date)
     }
 
     /// The Taskwarrior description, which the Timewarrior hook also adds as a tag.
@@ -281,8 +269,8 @@ pub struct Comment {
 
 /// Collapse items that point at the same URL.
 ///
-/// The same MR shows up as "authored", "assigned" and as a TODO; we want one row that knows all
-/// three. Order of first appearance is kept.
+/// The same MR shows up as "authored", "assigned" and "reviewing"; we want one row that knows
+/// every role. Order of first appearance is kept.
 pub fn merge_duplicates(items: Vec<WorkItem>) -> Vec<WorkItem> {
     let mut out: Vec<WorkItem> = Vec::with_capacity(items.len());
     for item in items {
@@ -293,10 +281,7 @@ pub fn merge_duplicates(items: Vec<WorkItem>) -> Vec<WorkItem> {
                         existing.roles.push(role);
                     }
                 }
-                if existing.todo.is_none() {
-                    existing.todo = item.todo;
-                }
-                // A TODO stub has no MR status, a list entry does: keep the richer one.
+                // Keep the richer one if only one list carried the MR status.
                 if existing.mr.is_none() {
                     existing.mr = item.mr;
                 }
@@ -309,8 +294,8 @@ pub fn merge_duplicates(items: Vec<WorkItem>) -> Vec<WorkItem> {
                 if existing.start_date.is_none() {
                     existing.start_date = item.start_date;
                 }
-                if existing.kind == ItemKind::Other {
-                    existing.kind = item.kind;
+                if existing.planning == Planning::default() {
+                    existing.planning = item.planning;
                 }
             }
             None => out.push(item),
@@ -337,7 +322,6 @@ pub(crate) fn sample(url: &str) -> WorkItem {
         forge: "test".into(),
         kind: ItemKind::MergeRequest,
         roles: vec![],
-        todo: None,
         remote: RemoteId {
             project: "1".into(),
             number: 1,
@@ -354,6 +338,7 @@ pub(crate) fn sample(url: &str) -> WorkItem {
         epic: None,
         start_date: None,
         due_date: None,
+        planning: Planning::default(),
     }
 }
 
@@ -362,7 +347,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn waits_until_the_start_date_unless_there_is_a_todo() {
+    fn waits_until_the_start_date() {
         let today: NaiveDate = "2026-11-24".parse().unwrap();
         let mut item = sample("u");
         assert!(!item.is_waiting(today));
@@ -370,32 +355,41 @@ mod tests {
         assert!(!item.is_waiting(today), "starts today, so not waiting");
         item.start_date = today.succ_opt();
         assert!(item.is_waiting(today));
-        item.todo = Some(TodoInfo {
-            id: "1".into(),
-            reason: TodoReason::Mentioned,
-        });
-        assert!(!item.is_waiting(today));
     }
 
     #[test]
-    fn merges_roles_and_todos_by_url() {
+    fn the_do_date_is_scheduled_falling_back_to_due() {
+        let date = |s: &str| Some(s.parse::<NaiveDate>().unwrap());
+        let mut item = sample("task:x");
+        assert_eq!(item.do_date(), None);
+        item.due_date = date("2026-12-18");
+        assert_eq!(
+            item.do_date(),
+            date("2026-12-18"),
+            "nothing scheduled, so due"
+        );
+        item.planning.scheduled = date("2026-12-16");
+        assert_eq!(item.do_date(), date("2026-12-16"), "scheduled wins");
+    }
+
+    #[test]
+    fn merges_roles_by_url() {
         let mut authored = sample("u1");
         authored.roles = vec![Role::Author];
         authored.mr = Some(MrStatus::default());
         let mut assigned = sample("u1");
         assigned.roles = vec![Role::Assignee, Role::Author];
-        let mut todo = sample("u1");
-        todo.todo = Some(TodoInfo {
-            id: "9".into(),
-            reason: TodoReason::Mentioned,
-        });
+        let mut reviewing = sample("u1");
+        reviewing.roles = vec![Role::Reviewer];
         let other = sample("u2");
 
-        let merged = merge_duplicates(vec![authored, assigned, todo, other]);
+        let merged = merge_duplicates(vec![authored, assigned, reviewing, other]);
 
         assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0].roles, vec![Role::Author, Role::Assignee]);
-        assert_eq!(merged[0].todo.as_ref().unwrap().id, "9");
+        assert_eq!(
+            merged[0].roles,
+            vec![Role::Author, Role::Assignee, Role::Reviewer]
+        );
         assert!(merged[0].mr.is_some());
     }
 

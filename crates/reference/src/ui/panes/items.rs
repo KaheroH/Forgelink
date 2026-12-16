@@ -1,14 +1,15 @@
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Cell, Row as TableRow, Table, TableState},
 };
 
-use super::{Pane, TABLE_HINTS, ago, header, table_key};
+use super::{Hint, Pane, TABLE_HINTS, ago, header, table_key};
 use crate::app::AppState;
+use crate::keys::Action;
+use crate::plan::{self, Progress};
 use crate::sort::ItemSort;
 use crate::ui::{Command, theme};
 
@@ -32,6 +33,14 @@ impl Pane for Items {
                 .epic_by_url(url)
                 .map_or(url.as_str(), |e| &e.reference);
             title.push_str(&format!(" in {epic}"));
+        }
+        let key = state.keys.label(Action::ToggleChunks);
+        match state.folded_chunks() {
+            0 => {}
+            _ if state.show_chunks => {
+                title.push_str(&format!(" · chunks listed, {key} folds them"))
+            }
+            n => title.push_str(&format!(" · {n} chunks folded, {key} lists them")),
         }
         match state.waiting() {
             0 => {}
@@ -63,6 +72,8 @@ impl Pane for Items {
         let show_due =
             sort.key == ItemSort::Due || visible.iter().any(|r| r.item.due_date.is_some());
         let show_updated = sort.key == ItemSort::Updated;
+        let progress = plan::progress(&state.rows);
+        let show_chunks = visible.iter().any(|r| progress.contains_key(r.item.key()));
 
         let ref_width = visible
             .iter()
@@ -78,6 +89,10 @@ impl Pane for Items {
         ];
         columns.push(("title", None));
         widths.push(Constraint::Fill(3));
+        if show_chunks {
+            columns.push(("chunks", None));
+            widths.push(Constraint::Length(16));
+        }
         if show_priority {
             columns.push(("prio", Some(ItemSort::Priority)));
             widths.push(Constraint::Length(8));
@@ -99,8 +114,6 @@ impl Pane for Items {
             let next = &row.steps[0];
             let marker = if state.is_tracking(item) {
                 Span::styled("⏱", theme::TRACKING)
-            } else if item.todo.is_some() {
-                Span::styled("●", theme::TODO)
             } else if item.is_waiting(today) {
                 Span::styled("◌", theme::DIM)
             } else {
@@ -112,6 +125,12 @@ impl Pane for Items {
                 Cell::from(Span::styled(item.reference.clone(), theme::DIM)),
                 Cell::from(item.title.clone()),
             ];
+            if show_chunks {
+                cells.push(match progress.get(item.key()) {
+                    Some(p) => chunks_cell(p),
+                    None => Cell::from(""),
+                });
+            }
             if show_priority {
                 let p = row.priority.as_ref();
                 cells.push(Cell::from(Span::styled(
@@ -150,11 +169,11 @@ impl Pane for Items {
         frame.render_stateful_widget(table, area, &mut self.table);
     }
 
-    fn handle_key(&mut self, key: KeyEvent, state: &AppState) -> Option<Command> {
-        if key.code == KeyCode::Char('T') {
+    fn handle(&mut self, action: Action, state: &AppState) -> Option<Command> {
+        if action == Action::GroupByType {
             return Some(Command::ToggleByType);
         }
-        if let Some(k) = table_key(key) {
+        if let Some(k) = table_key(action) {
             return Some(match k.apply(state.items_sort) {
                 Some(sort) => Command::SortItems(sort),
                 None => {
@@ -163,27 +182,42 @@ impl Pane for Items {
                 }
             });
         }
-        Some(Command::Select(match key.code {
-            KeyCode::Char('j') | KeyCode::Down => 1,
-            KeyCode::Char('k') | KeyCode::Up => -1,
-            KeyCode::PageDown => 10,
-            KeyCode::PageUp => -10,
-            KeyCode::Char('g') | KeyCode::Home => isize::MIN,
-            KeyCode::Char('G') | KeyCode::End => isize::MAX,
+        Some(Command::Select(match action {
+            Action::Down => 1,
+            Action::Up => -1,
+            Action::PageDown => 10,
+            Action::PageUp => -10,
+            Action::Top => isize::MIN,
+            Action::Bottom => isize::MAX,
             _ => return None,
         }))
     }
 
-    fn hints(&self) -> &'static [(&'static str, &'static str)] {
+    fn hints(&self) -> &'static [Hint] {
         &[
-            ("s", "track"),
-            ("a", "note"),
-            ("o", "open"),
-            ("c", "comment"),
-            ("d", "done"),
-            ("T", "by type"),
+            (&[Action::Track], "track"),
+            (&[Action::Annotate], "note"),
+            (&[Action::Open], "open"),
+            (&[Action::Comment], "comment"),
+            (&[Action::MarkDone], "done"),
+            (&[Action::GroupByType], "by type"),
+            (&[Action::ToggleChunks], "chunks"),
             TABLE_HINTS[0],
             TABLE_HINTS[1],
         ]
+    }
+}
+
+/// `2/5 · Wed 16`: chunks done of all, and the next day one is planned for. Open chunks with
+/// no day show as a warning, since nothing will happen to them on their own.
+fn chunks_cell(p: &Progress) -> Cell<'static> {
+    let count = format!("{}/{}", p.done, p.total);
+    match p.next {
+        _ if p.done == p.total => Cell::from(Span::styled(format!("{count} ✓"), theme::GOOD)),
+        Some(day) => Cell::from(Span::styled(
+            format!("{count} · {}", day.format("%a %d")),
+            theme::DIM,
+        )),
+        None => Cell::from(Span::styled(format!("{count} · unplanned"), theme::WARN)),
     }
 }

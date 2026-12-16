@@ -1,7 +1,6 @@
 use chrono::Local;
 use ratatui::{
     Frame,
-    crossterm::event::KeyEvent,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
@@ -10,7 +9,10 @@ use ratatui::{
 
 use super::{Pane, ago, hm, scroll_key};
 use crate::app::AppState;
-use crate::model::{Comment, MergeState, PipelineState, Role};
+use crate::app::Row;
+use crate::keys::Action;
+use crate::model::{Comment, MergeState, PipelineState, Role, WorkItem};
+use crate::plan::editor::{chunk_text, format_estimate};
 use crate::ui::{Command, theme};
 
 #[derive(Default)]
@@ -32,7 +34,7 @@ const BODY_LINES: usize = 6;
 
 fn comment_lines(c: &Comment) -> Vec<Line<'static>> {
     let mut lines = vec![Line::from(vec![
-        Span::styled(c.author.clone(), theme::TODO),
+        Span::styled(c.author.clone(), theme::ACCENT),
         Span::styled(format!(" · {}", ago(c.created_at)), theme::DIM),
     ])];
     let body: Vec<&str> = c
@@ -49,6 +51,110 @@ fn comment_lines(c: &Comment) -> Vec<Line<'static>> {
             format!("  … {} more lines", body.len() - BODY_LINES),
             theme::DIM,
         ));
+    }
+    lines
+}
+
+fn day(d: chrono::NaiveDate) -> String {
+    d.format("%a %d %b").to_string()
+}
+
+/// For a task: its issue, the day it's planned for, its estimate, and the deadline it has to
+/// beat – its own `due` or its issue's, whichever is sooner.
+fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
+    let item = &row.item;
+    let mut lines = vec![];
+    let parent = item
+        .planning
+        .parent
+        .as_deref()
+        .map(|url| (url, state.rows.iter().find(|r| r.item.key() == url)));
+    match parent {
+        Some((_, Some(p))) => lines.push(field(
+            "chunk of",
+            format!("{} {}", p.item.reference, p.item.title),
+        )),
+        Some((url, None)) => lines.push(field(
+            "chunk of",
+            Span::styled(format!("{url} (not on your list)"), theme::DIM),
+        )),
+        None => {}
+    }
+    if let Some(done) = item.planning.completed {
+        lines.push(field("finished", Span::styled(day(done), theme::GOOD)));
+    } else if let Some(scheduled) = item.planning.scheduled {
+        lines.push(field("do on", day(scheduled)));
+    }
+    if let Some(estimate) = item.planning.estimate {
+        lines.push(field("estimate", format_estimate(estimate)));
+    }
+    let parent_due = parent.and_then(|(_, p)| p).and_then(|p| p.item.due_date);
+    if let Some(deadline) = parent_due.filter(|d| item.due_date.is_none_or(|own| *d < own)) {
+        lines.push(field(
+            "deadline",
+            format!("{} (the issue's)", day(deadline)),
+        ));
+    }
+    let deadline = [item.due_date, parent_due].into_iter().flatten().min();
+    if let (Some(on), Some(deadline), false) = (item.do_date(), deadline, item.is_done())
+        && on > deadline
+    {
+        lines.push(field(
+            "",
+            Span::styled(
+                match (on - deadline).num_days() {
+                    1 => "planned the day after its deadline".to_string(),
+                    n => format!("planned {n} days after its deadline"),
+                },
+                theme::BAD,
+            ),
+        ));
+    }
+    lines
+}
+
+/// For an issue or MR: its chunks, open ones by day, then the finished ones.
+fn chunk_lines(item: &WorkItem, state: &AppState) -> Vec<Line<'static>> {
+    let mut chunks: Vec<&WorkItem> = state
+        .rows
+        .iter()
+        .map(|r| &r.item)
+        .filter(|c| c.planning.parent.as_deref() == Some(item.url.as_str()))
+        .collect();
+    if chunks.is_empty() {
+        return vec![];
+    }
+    chunks.sort_by_key(|c| (c.is_done(), c.do_date().is_none(), c.do_date()));
+    let done = chunks.iter().filter(|c| c.is_done()).count();
+    let mut lines = vec![
+        Line::default(),
+        Line::styled(
+            format!("Chunks ({done}/{})", chunks.len()),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+    ];
+    for c in chunks {
+        let text = chunk_text(&item.reference, &c.title).to_string();
+        let estimate = c
+            .planning
+            .estimate
+            .map_or(String::new(), |e| format!(" ~{}", format_estimate(e)));
+        let line = if c.is_done() {
+            Line::styled(format!("  ✓          {text}{estimate}"), theme::DIM)
+        } else {
+            let when = c.do_date().map_or("unplanned".to_string(), day);
+            let style = if c.do_date().is_some() {
+                Style::new()
+            } else {
+                theme::WARN
+            };
+            Line::from(vec![
+                Span::styled(format!("  {when:<11}"), style),
+                Span::raw(text),
+                Span::styled(estimate, theme::DIM),
+            ])
+        };
+        lines.push(line);
     }
     lines
 }
@@ -118,6 +224,7 @@ impl Pane for Detail {
         if let Some(due) = item.due_date {
             lines.push(field("due", due.format("%a %d %b %Y").to_string()));
         }
+        lines.extend(planning_lines(row, state));
         if !item.labels.is_empty() {
             lines.push(field("labels", item.labels.join(", ")));
         }
@@ -128,12 +235,8 @@ impl Pane for Detail {
             };
             lines.push(field("epic", epic));
         }
-        if let Some(todo) = &item.todo {
-            lines.push(field(
-                "todo",
-                Span::styled(todo.reason.describe(), theme::TODO),
-            ));
-        }
+
+        lines.extend(chunk_lines(item, state));
 
         if let Some(mr) = &item.mr {
             lines.push(Line::default());
@@ -193,8 +296,10 @@ impl Pane for Detail {
         for step in &row.steps {
             let key = step
                 .hint
-                .key()
-                .map(|k| format!(" [{k}]"))
+                .action()
+                .map(|a| state.keys.label(a))
+                .filter(|label| !label.is_empty())
+                .map(|label| format!(" [{label}]"))
                 .unwrap_or_default();
             lines.push(Line::from(vec![
                 Span::styled("→ ", theme::urgency(step.urgency)),
@@ -249,7 +354,7 @@ impl Pane for Detail {
         frame.render_widget(para, area);
     }
 
-    fn handle_key(&mut self, key: KeyEvent, _state: &AppState) -> Option<Command> {
-        scroll_key(key, &mut self.scroll).then_some(Command::Redraw)
+    fn handle(&mut self, action: Action, _state: &AppState) -> Option<Command> {
+        scroll_key(action, &mut self.scroll).then_some(Command::Redraw)
     }
 }

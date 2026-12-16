@@ -10,7 +10,7 @@ use chrono::Utc;
 use super::{Forge, ForgeAction};
 use crate::config::TaskConfig;
 use crate::model::*;
-use crate::tracker::taskwarrior::{Task, Taskwarrior};
+use crate::tracker::taskwarrior::{Task, Taskwarrior, parse_duration};
 use crate::tracker::timewarrior::parse_stamp;
 
 /// The source's name in the Forges pane, and what its items are routed back by.
@@ -18,14 +18,17 @@ pub const NAME: &str = "taskwarrior";
 
 pub struct TaskSource {
     tw: Taskwarrior,
+    /// Days of finished tasks to fetch alongside the open ones.
+    history_days: u32,
 }
 
 impl TaskSource {
-    pub fn new(cfg: &TaskConfig) -> Self {
+    pub fn new(cfg: &TaskConfig, history_days: u32) -> Self {
         TaskSource {
             tw: Taskwarrior {
                 tag: cfg.tag.clone(),
             },
+            history_days,
         }
     }
 
@@ -48,6 +51,20 @@ pub fn task_item(task: Task) -> WorkItem {
     };
     let mut labels = task.tags.clone();
     labels.extend(task.priority.as_ref().map(|p| format!("priority:{p}")));
+    let completed = (task.status == "completed")
+        .then(|| local_date(&task.end))
+        .flatten();
+    let estimate = task.estimate.as_deref().and_then(|raw| {
+        let parsed = parse_duration(raw);
+        if parsed.is_none() {
+            tracing::warn!(
+                uuid = %task.uuid,
+                estimate = raw,
+                "estimate isn't an ISO 8601 duration, so the default applies instead"
+            );
+        }
+        parsed
+    });
     let reference = match task.id {
         Some(id) if id > 0 => format!("task {id}"),
         _ => format!("task {}", &task.uuid.to_string()[..8]),
@@ -56,7 +73,6 @@ pub fn task_item(task: Task) -> WorkItem {
         forge: NAME.into(),
         kind: ItemKind::Task,
         roles: vec![Role::Assignee],
-        todo: None,
         remote: RemoteId {
             project: String::new(),
             number: 0,
@@ -66,7 +82,12 @@ pub fn task_item(task: Task) -> WorkItem {
         title: task.description.clone(),
         url: format!("{TASK_URL}{}", task.uuid),
         author: String::new(),
-        state: "open".into(),
+        state: if completed.is_some() {
+            "closed"
+        } else {
+            "open"
+        }
+        .into(),
         labels,
         updated_at: task
             .modified
@@ -77,6 +98,13 @@ pub fn task_item(task: Task) -> WorkItem {
         epic: None,
         start_date: local_date(&task.wait),
         due_date: local_date(&task.due),
+        planning: Planning {
+            scheduled: local_date(&task.scheduled),
+            estimate,
+            order: task.planorder,
+            parent: task.forgeparent.clone().filter(|p| !p.is_empty()),
+            completed,
+        },
     }
 }
 
@@ -87,14 +115,23 @@ impl Forge for TaskSource {
     }
 
     async fn fetch(&self) -> Result<Vec<WorkItem>> {
-        Ok(self.tw.plain().await?.into_iter().map(task_item).collect())
+        let since =
+            chrono::Local::now().date_naive() - chrono::Duration::days(self.history_days.into());
+        let (open, done) = tokio::try_join!(self.tw.plain(), self.tw.completed_since(since))?;
+        tracing::debug!(
+            open = open.len(),
+            done = done.len(),
+            %since,
+            "fetched open tasks and the ones finished since"
+        );
+        Ok(open.into_iter().chain(done).map(task_item).collect())
     }
 
     async fn perform(&self, item: &WorkItem, action: &ForgeAction) -> Result<String> {
         let uuid = Self::uuid(item)?;
         match action {
             // `App::perform` stops tracking first if this is the active task.
-            ForgeAction::MarkTodoDone => {
+            ForgeAction::MarkDone => {
                 self.tw.done(uuid).await?;
                 Ok(format!("Done: {}", item.title))
             }
@@ -158,5 +195,38 @@ mod tests {
         );
         assert_eq!(item.labels, ["errand", "priority:H"]);
         assert!(item.start_date.is_some() && item.due_date.is_some());
+        assert_eq!(item.planning, Planning::default());
+        assert!(item.is_open());
+    }
+
+    #[test]
+    fn a_completed_task_is_done_on_the_day_it_ended() {
+        let task: Task = serde_json::from_str(
+            r#"{"uuid":"0b0e6a59-61d4-4d4a-9a3c-1f2b7c0e9d11","description":"write tests",
+                "status":"completed","scheduled":"20261214T060000Z","end":"20261215T200000Z"}"#,
+        )
+        .unwrap();
+        let item = task_item(task);
+        assert!(item.is_done() && !item.is_open());
+        let end = parse_stamp("20261215T200000Z").unwrap().date_naive();
+        assert_eq!(item.planning.completed, Some(end));
+    }
+
+    #[test]
+    fn a_chunk_carries_its_plan() {
+        let task: Task = serde_json::from_str(
+            r#"{"uuid":"0b0e6a59-61d4-4d4a-9a3c-1f2b7c0e9d11","description":"write tests",
+                "status":"pending","scheduled":"20261216T060000Z","estimate":"PT1H30M",
+                "planorder":20,"forgeparent":"https://code.example.com/g/p/-/issues/12"}"#,
+        )
+        .unwrap();
+        let item = task_item(task);
+        assert_eq!(item.planning.scheduled, Some("2026-12-16".parse().unwrap()));
+        assert_eq!(item.planning.estimate, Some(chrono::Duration::minutes(90)));
+        assert_eq!(item.planning.order, Some(20.0));
+        assert_eq!(
+            item.planning.parent.as_deref(),
+            Some("https://code.example.com/g/p/-/issues/12")
+        );
     }
 }

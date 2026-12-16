@@ -1,6 +1,6 @@
 # forgelink
 
-A TUI that pulls my issues, merge requests and TODOs from git forges, shows each as a task with its status and a suggested next step, and starts Taskwarrior/Timewarrior tracking on whatever I pick.
+A TUI that pulls my issues and merge requests from git forges, shows each as a task with its status and a suggested next step, and starts Taskwarrior/Timewarrior tracking on whatever I pick.
 
 ## Layout
 
@@ -57,7 +57,7 @@ token_cmd = "glab api user --hostname code.gs.epichosted.com >/dev/null && glab 
 
 forgelink sends tokens as `Authorization: Bearer`, which GitLab accepts for both OAuth tokens and personal access tokens. A PAT from `pass` works just as well and never expires mid-session.
 
-For GitHub, a token in `pass` works (`pass show github.com/token`), and so does `gh auth token` if gh is installed. GitLab needs the `api` scope, since approving, merging and commenting are writes. GitHub needs `repo` and `notifications`.
+For GitHub, a token in `pass` works (`pass show github.com/token`), and so does `gh auth token` if gh is installed. GitLab needs the `api` scope, since approving, merging and commenting are writes. GitHub needs `repo`.
 
 ## Taskwarrior and Timewarrior
 
@@ -71,7 +71,7 @@ Nothing is synced up front. A task is created the first time I start tracking or
 
 Dates keep in step after that: every refresh copies the forge's start and due dates onto tasks that already exist. The forge wins when it has a date. When it has none, the task is left alone, so a date you set yourself survives. Only GitLab has these dates. Its REST API has returned `start_date` on issues since 18.x.
 
-Items whose start date is ahead are hidden from the list until that day, the way `wait` hides a task. `W` shows them, marked `◌`. An item with a pending TODO is never hidden, because someone is waiting on you.
+Items whose start date is ahead are hidden from the list until that day, the way `wait` hides a task. `W` shows them, marked `◌`.
 
 forgelink defines the UDA on the command line with `rc.` overrides, so no `.taskrc` change is required. To see the URL in `task` reports as well, add:
 
@@ -86,6 +86,40 @@ Plain tasks show up in the list as well, marked `TSK`: every pending or waiting 
 
 Annotations (`a`) go on the task and, if it is the item being tracked, on the running interval too. The Log view combines both for any day: intervals, totals per item and the notes written that day.
 
+## Daily planning
+
+The Plan view (the first tab) answers what I'm doing today and on each day this week. Issues and merge requests are too big to put on a day, so they get broken into chunks: plain Taskwarrior tasks of an hour or two, each pointing back at its issue. Chunks and plain tasks go on days, issues and MRs don't.
+
+A task's do-date is its `scheduled` date, or its `due` date when nothing is scheduled. Moving a task always writes `scheduled`, so `due` stays the deadline the forge syncs. Everything else lives in three UDAs:
+
+- `estimate`, a duration (`2h`, `1h30m`). Tasks without one count as an hour.
+- `planorder`, a number that orders tasks within a day.
+- `forgeparent`, the URL (or `task:<uuid>`) of the item a chunk belongs to.
+
+As with `forgeurl`, they're defined through `rc.` overrides, so `.taskrc` needs them only to show them in `task` reports. A chunk's description starts with its issue's reference (`infra#12 write tests`), so Timewarrior intervals name the issue too.
+
+The view has four panes:
+
+- `week`: Monday to Friday of the plan's day, plus any weekend day with something on it. Each day shows its load against capacity, and a bar of done (`█`), still to do (`▒`) and free (`░`), red when the day is over.
+- `day`: one day's tasks in order, what's due that day, and what got done, dimmed. On today it starts with what's carried over: anything still open from an earlier day, until it's moved or done.
+- `agenda`: every day after today that has tasks or deadlines.
+- `backlog`: unscheduled chunks, issues and MRs with no chunks yet (`break down`), and review requests, nearest deadline first. Deadlines within `warn_days` with nothing scheduled are red.
+
+`b` breaks the selected item down in `$EDITOR`, one chunk per line:
+
+```
+[3f2a1b9c] write tests ~2h @2026-12-16
+draft the migration ~1h @fri
+```
+
+The `[id]` marks an existing chunk, and new lines have none. `~` is the estimate and `@` the do-date, in any form `task calc` understands (`fri`, `eow`, `today+3d`). A line that doesn't parse reopens the editor with the errors listed at the top, and saving an empty file changes nothing, like an empty git commit message.
+
+Deleting a line deletes that chunk. The status bar counts them and the log has each `task <uuid> delete`, and since Taskwarrior only marks a task deleted, `task <uuid> modify status:pending` brings it back.
+
+In the Work view, chunks fold into their issue and a chunks column shows progress (`1/4 · Wed 16`, the next day one is planned). `C` lists them as rows of their own. A chunk whose issue isn't on the list stays visible either way.
+
+The `[plan]` table sets the daily capacity, the default estimate, `warn_days`, and how many days of finished tasks to fetch (`cargo ref config --example` documents each).
+
 ## Priority and sorting
 
 Items and epics sort by one key at a time, and the remaining keys break ties: sorting by priority still puts the most urgent of two High items first. Items sort by priority, urgency, due, updated or project. Epics sort by yours, priority, due, progress or updated. The items sort is shared by every items pane, because the selection follows display order. Each epics pane keeps its own.
@@ -94,19 +128,36 @@ Priority comes from labels, through the `[priority]` table in the config. Withou
 
 ## Keys
 
-`?` in the app lists them all. The ones worth knowing up front:
+`?` in the app lists them all, with whatever keys are actually bound. The defaults suit classic Colemak, so `h`/`n`/`e`/`i` move left/down/up/right, where QWERTY's `h`/`j`/`k`/`l` sit. Arrows, PageUp/PageDown and Home/End always work too. The ones worth knowing up front:
 
 ```
+h n e i  left / down / up / right                  g / G  top / bottom
 s        start/stop tracking the selected item     a     note what you did
 o Enter  open in browser                           c     comment in $EDITOR
-A / M    approve / merge (asks first)              d     mark TODO done
+A / M    approve / merge (asks first)              d     mark task done
 /        filter                                    r     refresh
-< / >    sort by previous / next key               I     invert the sort
-T        group by type (TODOs, MRs, issues, tasks), keeping the sort within groups
-H        show/hide column headers                  Esc   clear filter and epic
-W        show items whose start date is ahead
+< / >    sort by previous / next key               =     invert the sort
+T        group by type (MRs, issues, tasks), keeping the sort within groups
+_        show/hide column headers                  Esc   clear filter and epic
+W        show items whose start date is ahead         C     list or fold chunks
 Enter    (epics) narrow items to the epic
+t        plan today                                 h / i  (week, day) previous / next day
+H / I    move a day earlier / later                 N / E  reorder down / up
+x        grab (several)                             p     drop after the cursor, or on the day
+@        schedule by date (empty unschedules)       ~     set the estimate
+b        break down in $EDITOR                      D     delete a chunk (asks first)
 1-9      switch view                               Tab   next pane
 ^w v     split side by side                        ^w s  split stacked
 ^w c     close pane                                ^w n  new view
 ```
+
+Any of them can be rebound under `[keys]`, by action name. A binding replaces that action's keys, `[]` unbinds it, and two actions on one key is an error at startup:
+
+```toml
+[keys]
+down = ["j", "C-n"]
+up = "k"
+delete = []
+```
+
+Keys are written as one character, or `Enter`, `Esc`, `Tab`, `S-Tab`, `Space`, `Backspace`, `Up`, `Down`, `Left`, `Right`, `PageUp`, `PageDown`, `Home` or `End`, with `C-` or `A-` in front for Ctrl or Alt. `1`–`9`, `^c` and the `^w` window keys aren't in the map, and the action names are in `crates/reference/src/keys.rs`.

@@ -1,4 +1,4 @@
-//! forgelink (reference): forge issues, MRs and TODOs as tasks, tracked with Taskwarrior and
+//! forgelink (reference): forge issues and MRs as tasks, tracked with Taskwarrior and
 //! Timewarrior.
 //!
 //! Layers, from the bottom up – each only knows about the ones below it:
@@ -10,9 +10,12 @@
 mod app;
 mod config;
 mod forge;
+mod keys;
 mod model;
 mod next_steps;
+mod plan;
 mod sort;
+mod telemetry;
 mod tracker;
 mod ui;
 
@@ -68,13 +71,18 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    let _log = telemetry::init()?;
+    tracing::info!(config = %path.display(), "loading config");
     let cfg = config::load(&path)?;
     let runtime = tokio::runtime::Runtime::new()?;
 
     match cli.command {
         Some(Cmd::List) => runtime.block_on(list(&cfg)),
         _ => {
-            let mut app = app::App::new(&cfg, runtime.handle().clone())?;
+            let mut app = {
+                let _startup = telemetry::action("startup").entered();
+                app::App::new(&cfg, runtime.handle().clone())?
+            };
             let views = if cfg.views.is_empty() {
                 ui::default_views()
             } else {

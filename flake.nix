@@ -96,7 +96,7 @@
             reference = mkCrate {
               crate = "forgelink-reference";
               bin = "forgelink";
-              description = "Forge issues, MRs and TODOs as tasks, with Taskwarrior/Timewarrior tracking";
+              description = "Forge issues and MRs as tasks, with Taskwarrior/Timewarrior tracking";
             };
             mine = mkCrate {
               crate = "mine";

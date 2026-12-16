@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde::Deserialize;
 use tokio::process::Command;
+use tracing::{debug, instrument};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Interval {
@@ -59,13 +60,21 @@ pub fn parse_export(json: &str) -> Result<Vec<Interval>> {
         .collect()
 }
 
+#[instrument(name = "timew", level = "debug", err)]
 async fn run(args: &[&str]) -> Result<String> {
+    let started = std::time::Instant::now();
     let out = Command::new("timew")
         .args(args)
         .kill_on_drop(true)
         .output()
         .await
         .context("running `timew` – is Timewarrior installed?")?;
+    debug!(
+        status = %out.status,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        stdout_bytes = out.stdout.len(),
+        "timew exited"
+    );
     if !out.status.success() {
         bail!(
             "timew {}: {}",

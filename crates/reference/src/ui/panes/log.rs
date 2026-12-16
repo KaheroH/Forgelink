@@ -2,15 +2,15 @@ use std::collections::BTreeMap;
 
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyEvent},
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
 
-use super::{Pane, hm, scroll_key};
+use super::{Hint, Pane, hm, scroll_key};
 use crate::app::AppState;
+use crate::keys::Action;
 use crate::ui::{Command, theme};
 
 #[derive(Default)]
@@ -53,7 +53,7 @@ impl Pane for Log {
                 Span::raw(i.title().to_string()),
             ];
             if let Some(note) = &i.annotation {
-                spans.push(Span::styled(format!("  “{note}”"), theme::TODO));
+                spans.push(Span::styled(format!("  “{note}”"), theme::ACCENT));
             }
             if i.end.is_none() {
                 spans.push(Span::styled("  ⏱", theme::TRACKING));
@@ -96,18 +96,22 @@ impl Pane for Log {
         );
     }
 
-    fn handle_key(&mut self, key: KeyEvent, _state: &AppState) -> Option<Command> {
-        let days = match key.code {
-            KeyCode::Char('h') | KeyCode::Left => -1,
-            KeyCode::Char('l') | KeyCode::Right => 1,
-            KeyCode::Char('t') => 0,
-            _ => return scroll_key(key, &mut self.scroll).then_some(Command::Redraw),
+    fn handle(&mut self, action: Action, _state: &AppState) -> Option<Command> {
+        let days = match action {
+            Action::Left => -1,
+            Action::Right => 1,
+            Action::Today => 0,
+            _ => return scroll_key(action, &mut self.scroll).then_some(Command::Redraw),
         };
         self.scroll = 0;
-        Some(Command::ShiftDay(days))
+        Some(Command::LogDay(days))
     }
 
-    fn hints(&self) -> &'static [(&'static str, &'static str)] {
-        &[("h/l", "day"), ("t", "today"), ("j/k", "scroll")]
+    fn hints(&self) -> &'static [Hint] {
+        &[
+            (&[Action::Left, Action::Right], "day"),
+            (&[Action::Today], "today"),
+            (&[Action::Down, Action::Up], "scroll"),
+        ]
     }
 }

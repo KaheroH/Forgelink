@@ -40,7 +40,13 @@ impl Pane for Forges {
             lines.push(Line::from(vec![
                 Span::raw(format!("{:<10} ", f.name)),
                 status,
-                Span::styled(format!(" · {} items{when}", f.items.len()), theme::DIM),
+                Span::styled(
+                    format!(
+                        " · {} items{when}",
+                        f.items.iter().filter(|i| !i.is_done()).count()
+                    ),
+                    theme::DIM,
+                ),
             ]));
             if let Some(e) = &f.error {
                 lines.push(Line::styled(format!("  {e}"), theme::BAD));

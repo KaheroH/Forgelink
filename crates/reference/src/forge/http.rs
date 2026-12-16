@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, bail};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use tokio::{process::Command, sync::Mutex};
+use tracing::{debug, info, instrument};
 
 /// A token fetched by running a shell command on first use and kept in memory only.
 ///
@@ -43,6 +44,8 @@ impl TokenSource {
         }
     }
 
+    /// Logs only that the command ran and how it ended – never what it printed.
+    #[instrument(level = "debug", skip(self), fields(cmd = %self.cmd), err)]
     async fn fetch(&self) -> Result<String> {
         let out = Command::new("sh")
             .arg("-c")
@@ -67,6 +70,7 @@ impl TokenSource {
         if token.is_empty() {
             bail!("token_cmd `{}` printed nothing", self.cmd);
         }
+        debug!("token_cmd produced a token");
         Ok(token)
     }
 }
@@ -75,13 +79,30 @@ impl TokenSource {
 /// once more, which is what keeps an expiring OAuth token working.
 pub async fn send(token: &TokenSource, build: impl Fn(&str) -> RequestBuilder) -> Result<Response> {
     let current = token.get().await?;
-    let resp = build(&current).send().await?;
+    let resp = timed(build(&current)).await?;
     if resp.status() != StatusCode::UNAUTHORIZED {
         return check(resp).await;
     }
+    info!(
+        url = resp.url().path(),
+        "forge rejected the cached token, so fetching a fresh one and retrying once"
+    );
     token.invalidate(&current).await;
     let fresh = token.get().await?;
-    check(build(&fresh).send().await?).await
+    check(timed(build(&fresh)).await?).await
+}
+
+/// Send and log the outcome. Only the path is logged: query strings can carry search terms.
+async fn timed(request: RequestBuilder) -> Result<Response> {
+    let started = std::time::Instant::now();
+    let resp = request.send().await?;
+    debug!(
+        url = resp.url().path(),
+        status = resp.status().as_u16(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "forge answered"
+    );
+    Ok(resp)
 }
 
 /// Fail with the response body in the message, which is where forges explain what went wrong.
