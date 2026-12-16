@@ -3,27 +3,29 @@
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
-    layout::Rect,
+    layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Clear, Paragraph},
 };
 
-use super::keys::KEYS;
+use super::keys::help_entries;
 use super::layout::SplitDir;
 use super::panes::REGISTRY;
 use super::{Command, Placement, theme};
 use crate::app::AppState;
-use crate::forge::ForgeAction;
+use crate::keys::Action;
+use crate::plan::editor::format_estimate;
 
 pub enum Modal {
     Input {
         purpose: InputPurpose,
         buffer: String,
     },
+    /// `then` runs on yes.
     Confirm {
         prompt: String,
-        action: ForgeAction,
+        then: Command,
     },
     Picker {
         placement: Placement,
@@ -38,6 +40,10 @@ pub enum InputPurpose {
     Filter,
     /// A date for `0R`, in anything `task calc` reads.
     ReviewUntil,
+    /// A do-date for the selected task; empty unschedules it.
+    Schedule,
+    /// An estimate for the selected task; empty goes back to the default.
+    Estimate,
 }
 
 impl Modal {
@@ -49,18 +55,20 @@ impl Modal {
     pub fn handle(self, key: KeyEvent, state: &mut AppState) -> (Option<Modal>, Option<Command>) {
         match self {
             Modal::Help => (None, None),
-            Modal::Confirm { action, .. } => {
+            Modal::Confirm { then, .. } => {
                 let yes = matches!(key.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter);
-                (None, yes.then_some(Command::Perform(action)))
+                (None, yes.then_some(then))
             }
             Modal::Picker { placement, index } => {
                 let len = REGISTRY.len();
                 let moved = |index| (Some(Modal::Picker { placement, index }), None);
-                match key.code {
-                    KeyCode::Char('j') | KeyCode::Down => moved((index + 1) % len),
-                    KeyCode::Char('k') | KeyCode::Up => moved((index + len - 1) % len),
-                    KeyCode::Enter => (None, Some(Command::Place(placement, REGISTRY[index].name))),
-                    KeyCode::Esc | KeyCode::Char('q') => (None, None),
+                match (key.code, state.keys.action(&key)) {
+                    (_, Some(Action::Down)) => moved((index + 1) % len),
+                    (_, Some(Action::Up)) => moved((index + len - 1) % len),
+                    (KeyCode::Enter, _) | (_, Some(Action::Select)) => {
+                        (None, Some(Command::Place(placement, REGISTRY[index].name)))
+                    }
+                    (KeyCode::Esc, _) | (_, Some(Action::Quit)) => (None, None),
                     _ => moved(index),
                 }
             }
@@ -104,6 +112,18 @@ impl Modal {
                     InputPurpose::Annotate => format!(" What did you do on {what}? "),
                     InputPurpose::ReviewUntil => {
                         format!(" Hide {what} until… (fri, eow, +3d, 2026-12-15) ")
+                    }
+                    InputPurpose::Schedule => {
+                        " Schedule for (fri, eow, today+3d, 2026-12-18; empty unschedules) "
+                            .to_string()
+                    }
+                    InputPurpose::Estimate => {
+                        let default = format_estimate(state.plan.default_estimate());
+                        let now = state
+                            .selected_row()
+                            .and_then(|r| r.item.planning.estimate)
+                            .map_or(format!("{default}, the default"), format_estimate);
+                        format!(" Estimate, now {now} (2h, 90m; empty means {default}) ")
                     }
                 };
                 let rect = centered(area, 60, 3);
@@ -163,25 +183,33 @@ impl Modal {
                 );
             }
             Modal::Help => {
-                let lines: Vec<Line> = KEYS
-                    .iter()
-                    .map(|(k, what)| {
+                let lines: Vec<Line> = help_entries(&state.keys)
+                    .into_iter()
+                    .map(|(keys, what)| {
                         Line::from(vec![
-                            Span::styled(format!("{k:<14}"), theme::KEY),
-                            Span::raw(*what),
+                            Span::styled(format!("{keys:<14}"), theme::KEY),
+                            Span::raw(what),
                         ])
                     })
                     .collect();
-                let rect = centered(area, 60, lines.len() as u16 + 2);
+                // Two columns when one doesn't fit, so nothing falls off a short terminal.
+                let columns = if lines.len() as u16 + 2 > area.height {
+                    2
+                } else {
+                    1
+                };
+                let per_column = lines.len().div_ceil(columns);
+                let rect = centered(area, 45 * columns as u16, per_column as u16 + 2);
+                let block = Block::bordered()
+                    .title(" Keys (any key closes) ")
+                    .border_style(theme::FOCUS);
+                let inner = block.inner(rect);
                 frame.render_widget(Clear, rect);
-                frame.render_widget(
-                    Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-                        Block::bordered()
-                            .title(" Keys (any key closes) ")
-                            .border_style(theme::FOCUS),
-                    ),
-                    rect,
-                );
+                frame.render_widget(block, rect);
+                let halves = Layout::horizontal(vec![Constraint::Fill(1); columns]).split(inner);
+                for (chunk, half) in lines.chunks(per_column).zip(halves.iter()) {
+                    frame.render_widget(Paragraph::new(chunk.to_vec()), *half);
+                }
             }
         }
     }
@@ -189,13 +217,17 @@ impl Modal {
 
 /// What Enter does with the text typed. The filter has applied as you typed, so it only closes.
 fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
-    if text.is_empty() {
-        return None;
+    match purpose {
+        // Empty is meaningful for these: unschedule, back to the default estimate.
+        InputPurpose::Schedule => return Some(Command::ScheduleTo(text.to_string())),
+        InputPurpose::Estimate => return Some(Command::SetEstimate(text.to_string())),
+        _ if text.is_empty() => return None,
+        _ => {}
     }
     match purpose {
         InputPurpose::Annotate => Some(Command::Note(text.to_string())),
         InputPurpose::ReviewUntil => Some(Command::ReviewUntil(text.to_string())),
-        InputPurpose::Filter => None,
+        InputPurpose::Filter | InputPurpose::Schedule | InputPurpose::Estimate => None,
     }
 }
 

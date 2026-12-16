@@ -20,6 +20,21 @@ use crate::model::{ItemKind, TASK_URL, WorkItem};
 use taskwarrior::Taskwarrior;
 use timewarrior::{Interval, parse_stamp};
 
+/// Which of `items` the running `interval` is for. A row its tags name exactly wins over one
+/// that only matches loosely: a chunk's interval is tagged `infra#12 write tests`, its own
+/// description, and that also reads as an old-style interval for issue `infra#12`.
+pub fn owner<'a, T>(
+    interval: &Interval,
+    items: &'a [T],
+    item: impl Fn(&T) -> &WorkItem,
+) -> Option<&'a T> {
+    let exact = |i: &&T| interval.tags.iter().any(|t| t == item(i).timew_tag());
+    items
+        .iter()
+        .find(exact)
+        .or_else(|| items.iter().find(|i| belongs_to(interval, item(i))))
+}
+
 /// Whether `interval` was time spent on `item`. Either it carries the item's tag, or it is
 /// from before forgelink added one and its description tag starts with the item's reference.
 pub fn belongs_to(interval: &Interval, item: &WorkItem) -> bool {
@@ -249,7 +264,7 @@ impl Tracker {
 
     /// Resolve a Taskwarrior date expression (`fri`, `eow`, `2026-12-15`) to a day.
     pub async fn date(&self, expr: &str) -> Result<NaiveDate> {
-        self.tw.calc_date(expr).await
+        self.tw.resolve_date(expr).await
     }
 }
 
@@ -279,6 +294,33 @@ mod tests {
         );
         assert!(!belongs_to(&interval(&["infra!4123 Other"]), &item));
         assert!(!belongs_to(&interval(&["infra!41"]), &item));
+    }
+
+    #[test]
+    fn a_chunk_owns_its_interval_over_its_issue() {
+        let mut issue = sample("https://x/issues/12");
+        issue.reference = "infra#12".into();
+        let mut chunk = sample("task:0b0e6a59-61d4-4d4a-9a3c-1f2b7c0e9d11");
+        chunk.kind = ItemKind::Task;
+        chunk.title = "infra#12 write tests".into();
+        let running = interval(&["forgelink", "infra#12 write tests"]);
+        // The issue sorts first, and still loses.
+        let items = vec![issue.clone(), chunk.clone()];
+        assert_eq!(
+            owner(&running, &items, |i| i).map(|i| &i.url),
+            Some(&chunk.url)
+        );
+        // Tracking the issue itself is still the issue's.
+        let on_issue = interval(&["forgelink", "infra#12"]);
+        assert_eq!(
+            owner(&on_issue, &items, |i| i).map(|i| &i.url),
+            Some(&issue.url)
+        );
+        // And an old interval with no chunk around still counts for the issue.
+        assert_eq!(
+            owner(&running, &items[..1], |i| i).map(|i| &i.url),
+            Some(&issue.url)
+        );
     }
 
     #[test]

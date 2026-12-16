@@ -7,7 +7,12 @@
 //! Each job carries the span it was spawned in, so its result is handled, and logged, under
 //! the same trace ID as the key that started it.
 
+mod planning;
+
+pub use planning::DayMove;
+
 use std::collections::{HashMap, HashSet};
+use std::pin::Pin;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -15,14 +20,17 @@ use anyhow::Result;
 use chrono::{DateTime, Days, Local, NaiveDate, Utc};
 use tracing::{Instrument, Span, debug, info, info_span, warn};
 
-use crate::config::{Config, TimeMode};
+use crate::config::{Config, PlanConfig, TimeMode};
 use crate::forge::{self, Forge, ForgeAction};
+use crate::keys::Keymap;
 use crate::model::{Comment, Epic, WorkItem, merge_duplicates};
 use crate::next_steps::{self, NextStep};
+use crate::plan;
 use crate::review::Review;
 use crate::sort::{self, EpicRow, EpicSort, ItemSort, Priority, PriorityMap, Sort};
 use crate::store::{Saved, Store};
 use crate::trace;
+use crate::tracker::taskwarrior::Taskwarrior;
 use crate::tracker::{self, DayLog, Status, Tracker};
 
 /// How often tracking is re-read even when the timew watcher is quiet (or unavailable).
@@ -104,6 +112,8 @@ pub struct AppState {
     pub epic_filter: Option<String>,
     /// Show items that are waiting or reviewed.
     pub show_deferred: bool,
+    /// Show chunks in the items list as rows of their own, rather than folded into their issue.
+    pub show_chunks: bool,
     /// Reviews and hidden forges, as last saved.
     pub saved: Saved,
     /// Shared rather than per pane, because the selection moves through rows in display order.
@@ -124,6 +134,12 @@ pub struct AppState {
     /// Keyed by `WorkItem::key`. Missing means not fetched yet.
     pub comments: HashMap<String, Comments>,
     pub message: Option<Message>,
+    pub plan: PlanConfig,
+    pub keys: Keymap,
+    /// Keys of tasks picked up to be dropped on a day together, in the order they were grabbed.
+    pub grabbed: Vec<String>,
+    /// The day the plan panes show.
+    pub plan_day: NaiveDate,
 }
 
 fn today() -> NaiveDate {
@@ -159,7 +175,14 @@ impl AppState {
     pub fn visible(&self) -> Vec<&Row> {
         let needle = self.filter.to_lowercase();
         let today = today();
+        let folded = if self.show_chunks {
+            HashSet::new()
+        } else {
+            plan::folded_chunks(&self.rows)
+        };
         self.shown_forge_rows()
+            .filter(|r| !r.item.is_done())
+            .filter(|r| !folded.contains(r.item.key()))
             .filter(|r| self.epic_filter.is_none() || r.item.epic == self.epic_filter)
             .filter(|r| self.show_deferred || self.deferred(&r.item, today).is_none())
             .filter(|r| r.matches(&needle))
@@ -225,6 +248,27 @@ impl AppState {
             .find(|e| e.url == url)
     }
 
+    /// Chunks folded into their issue, which `toggle_chunks` lists on their own.
+    pub fn folded_chunks(&self) -> usize {
+        plan::folded_chunks(&self.rows)
+            .into_iter()
+            .filter(|key| {
+                self.rows
+                    .iter()
+                    .any(|r| r.item.key() == *key && !r.item.is_done())
+            })
+            .count()
+    }
+
+    pub fn toggle_chunks(&mut self) {
+        self.show_chunks = !self.show_chunks;
+        debug!(
+            show_chunks = self.show_chunks,
+            "toggled chunks in the items list"
+        );
+        self.fix_selection();
+    }
+
     pub fn toggle_deferred(&mut self) {
         self.show_deferred = !self.show_deferred;
         self.fix_selection();
@@ -233,6 +277,11 @@ impl AppState {
     pub fn set_epic_filter(&mut self, epic: Option<String>) {
         self.epic_filter = epic;
         self.fix_selection();
+    }
+
+    /// Select a row by key, for panes that list rows their own way.
+    pub fn select(&mut self, key: String) {
+        self.selected = Some(key);
     }
 
     pub fn selected_row(&self) -> Option<&Row> {
@@ -249,11 +298,7 @@ impl AppState {
     fn retrack(&mut self) {
         let (tracked, why) = match &self.tracking.running {
             None => (None, "nothing is running in timew"),
-            Some(running) => match self
-                .rows
-                .iter()
-                .find(|r| tracker::belongs_to(running, &r.item))
-            {
+            Some(running) => match tracker::owner(running, &self.rows, |r| &r.item) {
                 Some(row) => (
                     Some(row.item.key().to_string()),
                     "the interval's tags name it",
@@ -345,7 +390,16 @@ impl AppState {
             .collect();
         self.resort();
         self.retrack();
-        self.fix_selection();
+        // A refresh only moves the selection when the row is gone. The plan panes select rows
+        // the items list doesn't show (chunks, finished tasks), and a refresh every minute
+        // shouldn't snatch them away.
+        let gone = self
+            .selected
+            .as_ref()
+            .is_none_or(|k| !self.rows.iter().any(|r| r.item.key() == k));
+        if gone {
+            self.fix_selection();
+        }
     }
 
     /// Forget reviews that no longer hide their item, and say whether any went.
@@ -370,11 +424,13 @@ impl AppState {
         !lapsed.is_empty()
     }
 
+    /// Every message the user sees is logged too, so the log reads like the status bar did.
     pub fn notify(&mut self, text: impl Into<String>, error: bool) {
         let text = text.into();
-        match error {
-            true => warn!(message = %text, "told the user"),
-            false => debug!(message = %text, "told the user"),
+        if error {
+            warn!(message = %text, "shown as an error");
+        } else {
+            info!(message = %text, "shown");
         }
         self.message = Some(Message {
             text,
@@ -415,6 +471,8 @@ pub enum Msg {
         result: Result<String>,
         refetch: Option<String>,
     },
+    /// A plan write finished; see `App::plan_write`.
+    Planned(Result<String>),
 }
 
 pub struct App {
@@ -436,7 +494,16 @@ pub struct App {
     comments_pending: HashSet<String>,
     /// The selected key and when it became selected, to wait for the selection to settle.
     settled: Option<(String, Instant)>,
+    /// Plan changes go through one queue, so they reach Taskwarrior in the order they were made.
+    tw: Arc<Taskwarrior>,
+    writes: tokio::sync::mpsc::UnboundedSender<(Span, Job)>,
+    /// Plan writes queued or running. Taskwarrior isn't refetched until this is back to zero:
+    /// a fetch between two writes would undo the second one on screen for a moment.
+    writes_pending: usize,
 }
+
+/// A plan write waiting its turn.
+type Job = Pin<Box<dyn Future<Output = Msg> + Send>>;
 
 impl App {
     pub fn new(cfg: &Config, rt: tokio::runtime::Handle) -> Result<App> {
@@ -448,10 +515,21 @@ impl App {
         // Not configured like the others: it reads the same Taskwarrior the tracker writes.
         forges.push(Arc::new(forge::taskwarrior::TaskSource::new(
             &cfg.taskwarrior,
+            cfg.plan.history_days,
         )));
         let tracker = Arc::new(rt.block_on(Tracker::new(&cfg.taskwarrior)));
         let store = Store::new(Store::default_path());
         let (tx, rx) = mpsc::channel();
+        let (writes, mut queue) = tokio::sync::mpsc::unbounded_channel::<(Span, Job)>();
+        let results = tx.clone();
+        rt.spawn(async move {
+            while let Some((span, job)) = queue.recv().await {
+                let msg = job.instrument(span.clone()).await;
+                if results.send((span, msg)).is_err() {
+                    break;
+                }
+            }
+        });
         let watcher = {
             let tx = tx.clone();
             tracker::timewarrior::watch(move || {
@@ -473,6 +551,7 @@ impl App {
             filter: String::new(),
             epic_filter: None,
             show_deferred: false,
+            show_chunks: false,
             saved: store.load(today()),
             items_sort: Sort::new(cfg.ui.sort.items),
             by_type: false,
@@ -486,6 +565,10 @@ impl App {
             log: None,
             comments: HashMap::new(),
             message: None,
+            plan: cfg.plan.clone(),
+            keys: Keymap::new(&cfg.keys)?,
+            grabbed: vec![],
+            plan_day: Local::now().date_naive(),
         };
         let mut app = App {
             state,
@@ -503,6 +586,9 @@ impl App {
             timew_settles: None,
             comments_pending: HashSet::new(),
             settled: None,
+            tw: Arc::new(Taskwarrior::new(&cfg.taskwarrior.tag)),
+            writes,
+            writes_pending: 0,
         };
         app.refresh();
         app.refresh_tracking();
@@ -551,6 +637,14 @@ impl App {
 
     fn refetch(&mut self, index: usize) {
         let forge = self.forges[index].clone();
+        if forge.name() == forge::taskwarrior::NAME && self.writes_pending > 0 {
+            debug!(
+                pending = self.writes_pending,
+                "not fetching tasks yet: plan writes are queued, and the last one refetches"
+            );
+            return;
+        }
+        debug!(forge = forge.name(), "fetching items");
         self.state.forges[index].loading = true;
         self.spawn(async move {
             Msg::Fetched {
@@ -590,12 +684,18 @@ impl App {
         };
         let item = item.clone();
         self.comments_pending.insert(item.key().to_string());
-        self.spawn(async move {
-            Msg::Comments {
-                key: item.key().to_string(),
-                updated_at: item.updated_at,
-                result: forge.comments(&item).await,
-            }
+        self.background("comments", |app| {
+            debug!(
+                key = item.key(),
+                "fetching comments because the selection settled"
+            );
+            app.spawn(async move {
+                Msg::Comments {
+                    key: item.key().to_string(),
+                    updated_at: item.updated_at,
+                    result: forge.comments(&item).await,
+                }
+            });
         });
     }
 
@@ -753,7 +853,7 @@ impl App {
         self.state.notify(format!("{}…", action.verb()), false);
         // Finishing the task being tracked stops the clock first. The Timewarrior hook would do
         // that on its own, but direct mode has nothing watching `task done`.
-        let stop_first = matches!(action, ForgeAction::MarkTodoDone)
+        let stop_first = matches!(action, ForgeAction::MarkDone)
             && item.task_uuid().is_some()
             && self.state.is_tracking(&item);
         let tracker = self.tracker.clone();
@@ -891,15 +991,26 @@ impl App {
                 }
             }
             Msg::Day(date, result) if date == self.state.log_date => {
+                if let Err(e) = &result {
+                    warn!(%date, error = format!("{e:#}"), "day log failed");
+                }
                 self.state.log = Some(result.map_err(|e| format!("{e:#}")))
             }
-            Msg::Day(..) => {}
+            Msg::Day(date, _) => debug!(
+                %date,
+                showing = %self.state.log_date,
+                "dropped a day log because another day is showing now"
+            ),
             Msg::Comments {
                 key,
                 updated_at,
                 result,
             } => {
                 self.comments_pending.remove(&key);
+                match &result {
+                    Ok(comments) => debug!(%key, comments = comments.len(), "fetched comments"),
+                    Err(e) => warn!(%key, error = format!("{e:#}"), "comment fetch failed"),
+                }
                 let result = result.map_err(|e| format!("{e:#}"));
                 self.state
                     .comments
@@ -942,6 +1053,23 @@ impl App {
                 }
                 self.refresh_tracking();
                 self.load_day();
+            }
+            Msg::Planned(result) => {
+                self.writes_pending = self.writes_pending.saturating_sub(1);
+                match result {
+                    Ok(text) => self.state.notify(text, false),
+                    // The screen already shows the change; the refetch below takes it back.
+                    Err(e) => self.state.notify(format!("{e:#}"), true),
+                }
+                if self.writes_pending == 0
+                    && let Some(i) = self
+                        .forges
+                        .iter()
+                        .position(|f| f.name() == forge::taskwarrior::NAME)
+                {
+                    debug!("plan writes drained, so fetching tasks to confirm them");
+                    self.refetch(i);
+                }
             }
         }
     }

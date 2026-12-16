@@ -22,7 +22,8 @@ use crate::model::{Comment, Epic, WorkItem};
 
 #[derive(Debug, Clone)]
 pub enum ForgeAction {
-    MarkTodoDone,
+    /// Finish a task. Only Taskwarrior does this; forges refuse it.
+    MarkDone,
     Comment(String),
     Approve,
     Unapprove,
@@ -32,7 +33,7 @@ pub enum ForgeAction {
 impl ForgeAction {
     pub fn verb(&self) -> &'static str {
         match self {
-            ForgeAction::MarkTodoDone => "Cleared TODO on",
+            ForgeAction::MarkDone => "Marked done",
             ForgeAction::Comment(_) => "Commented on",
             ForgeAction::Approve => "Approved",
             ForgeAction::Unapprove => "Unapproved",
@@ -48,7 +49,7 @@ pub trait Forge: Send + Sync {
     /// The `name` from the config. Items carry it so actions can be routed back here.
     fn name(&self) -> &str;
 
-    /// Everything on my plate: assigned issues, my MRs, review requests and pending TODOs.
+    /// Everything on my plate: assigned issues, my MRs and review requests.
     /// Duplicates across those lists are fine; they get merged by URL afterwards.
     async fn fetch(&self) -> Result<Vec<WorkItem>>;
 

@@ -26,9 +26,9 @@ tag = "forgelink"
 time = "auto"
 
 [ui]
-# Column headers on table panes (items, epics). H toggles them per pane.
+# Column headers on table panes (items, epics). _ toggles them per pane.
 headers = true
-# Starting sort. < and > cycle through the keys, I reverses the current one.
+# Starting sort. < and > cycle through the keys, = reverses the current one.
 #   items: priority, urgency, due, updated, project
 #   epics: yours, priority, due, progress, updated
 sort = { items = "urgency", epics = "yours" }
@@ -44,6 +44,26 @@ sort = { items = "urgency", epics = "yours" }
 "priority:H" = 3
 "priority:M" = 2
 "priority:L" = 1
+
+# Daily planning. A task's do-date is its `scheduled` date, or `due` when nothing is scheduled.
+[plan]
+# Hours of work a day holds before the week strip and day title call it over.
+capacity_hours = 6
+# What a task without an `estimate` counts as, in minutes.
+default_estimate_minutes = 60
+# A deadline this many days off (or already past) with nothing scheduled is flagged in the backlog.
+warn_days = 3
+# How many days back finished plain tasks are fetched, so past days show what got done.
+# Finished chunks are fetched at any age, so an issue's chunk count stays complete.
+history_days = 14
+
+# Rebind any action by name: one key or a list. A binding replaces that action's keys, [] unbinds
+# it, and two actions on one key is an error at startup. The defaults suit classic Colemak.
+# [keys]
+# down = ["j", "C-j"]
+# up = "k"
+# shift_later = "L"
+# delete = []
 
 # One block per forge. `kind` picks the implementation (gitlab, github). `host` is a hostname
 # or a full base URL; GitHub defaults to github.com.
@@ -66,7 +86,17 @@ token_cmd = "pass show github.com/token"
 
 # Views are tabs. A layout is either a pane or a split with children.
 # `row` lays children out left to right, `column` top to bottom; `weight` is the relative size.
-# Panes: items, detail, epics, log, forges. Leave views out entirely to get the defaults below.
+# `size = N` fixes a child at N rows (in a column) or columns (in a row), borders included,
+# and the weighted children share what is left.
+# Panes: week, day, agenda, backlog, items, detail, epics, log, forges.
+# Leave views out entirely to get the defaults below.
+[[view]]
+name = "Plan"
+layout = { split = "row", children = [
+  { split = "column", weight = 3, children = [{ pane = "week", size = 6 }, { pane = "day" }] },
+  { split = "column", weight = 2, children = [{ pane = "agenda" }, { pane = "backlog" }] },
+] }
+
 [[view]]
 name = "Work"
 layout = { split = "row", children = [
@@ -99,6 +129,11 @@ pub struct Config {
     pub ui: UiConfig,
     #[serde(default)]
     pub priority: PriorityMap,
+    #[serde(default)]
+    pub plan: PlanConfig,
+    /// Rebindings on top of the Colemak defaults; see `keys`.
+    #[serde(default)]
+    pub keys: std::collections::HashMap<crate::keys::Action, crate::keys::Binding>,
     #[serde(default, rename = "forge")]
     pub forges: Vec<ForgeConfig>,
     #[serde(default, rename = "view")]
@@ -135,10 +170,65 @@ impl Default for TaskConfig {
     }
 }
 
+/// How much fits in a day, for the planning views.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanConfig {
+    /// Hours of chunks a day holds before it shows as over capacity.
+    #[serde(default = "default_capacity_hours")]
+    pub capacity_hours: f64,
+    /// What a task without an `estimate` counts as.
+    #[serde(default = "default_estimate_minutes")]
+    pub default_estimate_minutes: u32,
+    /// A deadline this many days off (or past) with nothing scheduled gets flagged.
+    #[serde(default = "default_warn_days")]
+    pub warn_days: u32,
+    /// How many days back finished tasks are fetched, to show what got done on past days.
+    #[serde(default = "default_history_days")]
+    pub history_days: u32,
+}
+
+impl Default for PlanConfig {
+    fn default() -> Self {
+        PlanConfig {
+            capacity_hours: default_capacity_hours(),
+            default_estimate_minutes: default_estimate_minutes(),
+            warn_days: default_warn_days(),
+            history_days: default_history_days(),
+        }
+    }
+}
+
+impl PlanConfig {
+    pub fn capacity(&self) -> chrono::Duration {
+        chrono::Duration::minutes((self.capacity_hours * 60.0).round() as i64)
+    }
+
+    pub fn default_estimate(&self) -> chrono::Duration {
+        chrono::Duration::minutes(self.default_estimate_minutes.into())
+    }
+}
+
+fn default_capacity_hours() -> f64 {
+    6.0
+}
+
+fn default_estimate_minutes() -> u32 {
+    60
+}
+
+fn default_warn_days() -> u32 {
+    3
+}
+
+fn default_history_days() -> u32 {
+    14
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UiConfig {
-    /// Whether table panes start with column headers; `H` flips it per pane.
+    /// Whether table panes start with column headers; `_` flips it per pane.
     #[serde(default = "yes")]
     pub headers: bool,
     #[serde(default)]
@@ -231,6 +321,25 @@ mod tests {
     fn example_config_parses() {
         let cfg: super::Config = toml::from_str(super::EXAMPLE).unwrap();
         assert_eq!(cfg.forges.len(), 2);
-        assert_eq!(cfg.views.len(), 3);
+        assert_eq!(cfg.views.len(), 4);
+        assert_eq!(cfg.views[0].name, "Plan");
+        assert_eq!(cfg.plan.capacity(), chrono::Duration::hours(6));
+        assert_eq!(cfg.plan.default_estimate(), chrono::Duration::hours(1));
+    }
+
+    /// The `[keys]` block is commented out in the example, so check it still parses and builds
+    /// a keymap once someone uncomments it.
+    #[test]
+    fn the_example_keys_block_works_uncommented() {
+        let start = super::EXAMPLE.find("# [keys]").unwrap();
+        let block = &super::EXAMPLE[start..];
+        let block: String = block[..block.find("\n\n").unwrap()]
+            .lines()
+            .map(|l| l.strip_prefix("# ").unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cfg: super::Config = toml::from_str(&block).unwrap();
+        assert_eq!(cfg.keys.len(), 4);
+        crate::keys::Keymap::new(&cfg.keys).unwrap();
     }
 }

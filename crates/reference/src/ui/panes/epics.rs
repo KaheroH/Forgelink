@@ -1,14 +1,14 @@
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Cell, Paragraph, Row as TableRow, Table, TableState, Wrap},
 };
 
-use super::{Pane, TABLE_HINTS, ago, header, table_key};
+use super::{Hint, Pane, TABLE_HINTS, ago, header, table_key};
 use crate::app::AppState;
+use crate::keys::Action;
 use crate::model::Epic;
 use crate::sort::{EpicRow, EpicSort, Sort};
 use crate::ui::{Command, theme};
@@ -172,7 +172,7 @@ impl Pane for Epics {
             let yours = match row.yours {
                 0 if e.authored => Span::styled("opened", theme::DIM),
                 0 => Span::raw(""),
-                n => Span::styled(format!("{n} yours"), theme::TODO),
+                n => Span::styled(format!("{n} yours"), theme::ACCENT),
             };
             let title_style = if e.state == "open" {
                 Style::new()
@@ -244,8 +244,8 @@ impl Pane for Epics {
         }
     }
 
-    fn handle_key(&mut self, key: KeyEvent, state: &AppState) -> Option<Command> {
-        if let Some(k) = table_key(key) {
+    fn handle(&mut self, action: Action, state: &AppState) -> Option<Command> {
+        if let Some(k) = table_key(action) {
             match k.apply(self.sort(state)) {
                 Some(sort) => self.sort = Some(sort),
                 None => self.headers = Some(!self.headers.unwrap_or(state.headers)),
@@ -258,15 +258,15 @@ impl Pane for Epics {
         }
         let at = self.position(&epics);
         let last = epics.len() - 1;
-        let to = match key.code {
-            KeyCode::Char('j') | KeyCode::Down => (at + 1).min(last),
-            KeyCode::Char('k') | KeyCode::Up => at.saturating_sub(1),
-            KeyCode::PageDown => (at + 10).min(last),
-            KeyCode::PageUp => at.saturating_sub(10),
-            KeyCode::Char('g') | KeyCode::Home => 0,
-            KeyCode::Char('G') | KeyCode::End => last,
-            KeyCode::Char('o') => return Some(Command::OpenUrl(epics[at].epic.url.clone())),
-            KeyCode::Enter => {
+        let to = match action {
+            Action::Down => (at + 1).min(last),
+            Action::Up => at.saturating_sub(1),
+            Action::PageDown => (at + 10).min(last),
+            Action::PageUp => at.saturating_sub(10),
+            Action::Top => 0,
+            Action::Bottom => last,
+            Action::Open => return Some(Command::OpenUrl(epics[at].epic.url.clone())),
+            Action::Select => {
                 let url = &epics[at].epic.url;
                 let on = state.epic_filter.as_deref() == Some(url);
                 return Some(Command::FilterEpic((!on).then(|| url.clone())));
@@ -277,11 +277,11 @@ impl Pane for Epics {
         Some(Command::Redraw)
     }
 
-    fn hints(&self) -> &'static [(&'static str, &'static str)] {
+    fn hints(&self) -> &'static [Hint] {
         &[
-            ("Enter", "narrow items"),
-            ("o", "open epic"),
-            ("Esc", "clear"),
+            (&[Action::Select], "narrow items"),
+            (&[Action::Open], "open epic"),
+            (&[Action::ClearFilters], "clear"),
             TABLE_HINTS[0],
             TABLE_HINTS[1],
         ]

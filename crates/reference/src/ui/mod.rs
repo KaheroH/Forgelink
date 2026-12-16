@@ -1,11 +1,11 @@
 //! The terminal UI: views (tabs) of panes, modal popups, and the key → `Command` → effect loop.
 //!
-//! Keys flow through five layers, first match wins:
+//! Keys flow through four layers, first match wins:
 //!   1. an open modal (input box, confirmation, pane picker, help)
 //!   2. a pending Ctrl-w window command
 //!   3. a digit, which builds up a count for the next key
-//!   4. the focused pane's own keys (`Pane::handle_key`)
-//!   5. the global bindings in `keys::global_key`
+//!   4. the keymap turns the key into an `Action`, which the focused pane handles if it wants
+//!      to (`Pane::handle`), and `keys::global` otherwise
 //!
 //! Every layer produces a `Command`, and `execute` is the one place commands take effect. Each
 //! command runs under a fresh trace ID, so the log shows everything one key set off.
@@ -15,6 +15,7 @@ mod keys;
 pub mod layout;
 mod modal;
 mod panes;
+mod term;
 mod theme;
 mod view;
 
@@ -28,14 +29,16 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Tabs},
 };
-use tracing::{debug, info_span};
+use tracing::{debug, error, info_span};
 
-use crate::app::{App, AppState};
+use crate::app::{App, AppState, DayMove};
 use crate::config::ViewSpec;
 use crate::forge::ForgeAction;
+use crate::keys::Action;
+use crate::plan::editor as plan_editor;
 use crate::sort::{ItemSort, Sort};
 use crate::trace;
-use layout::{LayoutSpec, SplitDir};
+use layout::{LayoutSpec, SplitDir, Toward};
 use modal::{InputPurpose, Modal};
 use panes::hm;
 use view::View;
@@ -64,19 +67,45 @@ pub enum Command {
     Approve,
     Unapprove,
     Merge,
-    ClearTodo,
+    MarkDone,
     Perform(ForgeAction),
     Filter,
     /// Narrow the items list to one epic, or stop narrowing.
     FilterEpic(Option<String>),
     ClearFilters,
     ToggleDeferred,
+    ToggleChunks,
     /// Hide or show one forge's items, by its config name.
     ToggleForge(String),
     Help,
-    ShiftDay(i64),
+    /// Step the log pane's day; 0 is today.
+    LogDay(i64),
+    /// Change the day the plan panes show.
+    PlanDay(DayMove),
+    /// Select a row by key, for panes that list rows their own way.
+    SelectKey(String),
+    /// Move the selected task this many working days.
+    Shift(i64),
+    /// Move the selected task down (positive) or up its day.
+    Reorder(isize),
+    Grab,
+    /// Drop what's held on `day` (the plan's day when `None`) after position `at` (the end
+    /// when `None`).
+    Drop {
+        day: Option<chrono::NaiveDate>,
+        at: Option<usize>,
+    },
+    ScheduleAt,
+    ScheduleTo(String),
+    Estimate,
+    SetEstimate(String),
+    BreakDown,
+    Delete,
+    DeleteTask(String),
     FocusNext,
     FocusPrev,
+    /// Focus the pane next to the focused one.
+    FocusToward(Toward),
     Split(SplitDir),
     NewView,
     Place(Placement, &'static str),
@@ -100,6 +129,8 @@ struct Ui {
     ctrl_w: bool,
     /// Digits typed so far, waiting for the key they count.
     count: Option<u32>,
+    /// Where panes were drawn last frame, for moving focus by direction.
+    body: Rect,
     quit: bool,
 }
 
@@ -107,13 +138,39 @@ pub fn default_views() -> Vec<ViewSpec> {
     let pane = |name: &str, weight| LayoutSpec::Pane {
         pane: name.into(),
         weight,
+        size: None,
     };
     let row = |children| LayoutSpec::Split {
         split: SplitDir::Row,
         weight: 1,
+        size: None,
         children,
     };
     vec![
+        ViewSpec {
+            name: "Plan".into(),
+            layout: row(vec![
+                LayoutSpec::Split {
+                    split: SplitDir::Column,
+                    weight: 3,
+                    size: None,
+                    children: vec![
+                        LayoutSpec::Pane {
+                            pane: "week".into(),
+                            weight: 1,
+                            size: Some(6),
+                        },
+                        pane("day", 1),
+                    ],
+                },
+                LayoutSpec::Split {
+                    split: SplitDir::Column,
+                    weight: 2,
+                    size: None,
+                    children: vec![pane("agenda", 1), pane("backlog", 1)],
+                },
+            ]),
+        },
         ViewSpec {
             name: "Work".into(),
             layout: row(vec![pane("items", 3), pane("detail", 2)]),
@@ -125,6 +182,7 @@ pub fn default_views() -> Vec<ViewSpec> {
                 LayoutSpec::Split {
                     split: SplitDir::Column,
                     weight: 3,
+                    size: None,
                     children: vec![pane("items", 1), pane("detail", 1)],
                 },
             ]),
@@ -147,10 +205,13 @@ pub fn run(app: &mut App, specs: &[ViewSpec]) -> Result<()> {
         modal: None,
         ctrl_w: false,
         count: None,
+        body: Rect::default(),
         quit: false,
     };
     let mut terminal = ratatui::init();
+    term::enhance();
     let result = ui.event_loop(&mut terminal, app);
+    term::release();
     ratatui::restore();
     result
 }
@@ -167,14 +228,75 @@ impl Ui {
             }
             if let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
-                && let Some(cmd) = self.on_key(key, &mut app.state)
             {
+                // Here rather than in `execute`, which calls itself for some commands and
+                // would otherwise nest one action inside another.
+                let Some(cmd) = self.on_key(key, &mut app.state) else {
+                    continue;
+                };
                 let id = trace::new_id();
                 let _trace = trace::enter(&id);
                 let _span = info_span!("command", trace_id = %id, command = ?cmd).entered();
                 debug!(key = ?key.code, modifiers = ?key.modifiers, "executing");
-                self.execute(cmd, app, terminal)?;
+                if let Err(error) = self.execute(cmd, app, terminal) {
+                    error!(error = format!("{error:#}"), "command failed, quitting");
+                    return Err(error);
+                }
             }
+        }
+        Ok(())
+    }
+
+    /// Break the selected item – or the issue a selected chunk belongs to – into chunks in
+    /// `$EDITOR`. A file with mistakes reopens with them listed on top until it reads cleanly
+    /// or is backed out of.
+    fn break_down(&mut self, app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
+        let Some(row) = app.state.selected_row() else {
+            app.state.notify("Nothing selected", true);
+            return Ok(());
+        };
+        let parent = match &row.item.planning.parent {
+            Some(url) => match app.state.rows.iter().find(|r| r.item.key() == url) {
+                Some(parent) => parent.item.clone(),
+                None => {
+                    app.state.notify(
+                        "This chunk's issue isn't on your list any more, so it can't be broken down here",
+                        true,
+                    );
+                    return Ok(());
+                }
+            },
+            None if row.item.task_uuid().is_some() => {
+                app.state.notify(
+                    format!(
+                        "\"{}\" is a plain task – only issues and MRs break into chunks",
+                        row.item.title
+                    ),
+                    true,
+                );
+                return Ok(());
+            }
+            None => row.item.clone(),
+        };
+        let chunks: Vec<_> = app
+            .state
+            .rows
+            .iter()
+            .filter(|r| r.item.planning.parent.as_deref() == Some(parent.url.as_str()))
+            .map(|r| r.item.clone())
+            .collect();
+        let refs: Vec<_> = chunks.iter().collect();
+        tracing::debug!(parent = %parent.reference, chunks = chunks.len(), "breaking down");
+
+        let outcome = plan_editor::session(&parent, &refs, |text| {
+            editor::edit_file(terminal, text, ".txt")
+        })?;
+        match outcome {
+            plan_editor::Outcome::Cancelled => app.state.notify("Breakdown cancelled", false),
+            plan_editor::Outcome::BackedOut => app
+                .state
+                .notify("Breakdown backed out – nothing changed", false),
+            plan_editor::Outcome::Apply(changes) => app.apply_breakdown(parent, changes),
         }
         Ok(())
     }
@@ -185,6 +307,7 @@ impl Ui {
 
     fn on_key(&mut self, key: KeyEvent, state: &mut AppState) -> Option<Command> {
         if let Some(modal) = self.modal.take() {
+            debug!(key = ?key.code, "key pressed, going to the open dialog");
             let (modal, cmd) = modal.handle(key, state);
             self.modal = modal;
             return cmd;
@@ -209,6 +332,12 @@ impl Ui {
             self.ctrl_w = true;
             return None;
         }
+        // View numbers are positional, so they stay out of the keymap.
+        if key.modifiers.contains(KeyModifiers::ALT)
+            && let KeyCode::Char(c @ '1'..='9') = key.code
+        {
+            return Some(Command::GotoView(c as usize - '1' as usize));
+        }
         if let Some(digit) = keys::count_digit(key) {
             self.count = Some(
                 self.count
@@ -219,11 +348,20 @@ impl Ui {
             return None;
         }
         let count = self.count.take();
+        let action = state.keys.action(&key);
+        debug!(
+            key = ?key.code,
+            modifiers = ?key.modifiers,
+            action = action.map(Action::name),
+            count,
+            "key pressed"
+        );
+        let action = action?;
         let cmd = self
             .view()
             .focused()
-            .handle_key(key, state)
-            .or_else(|| keys::global_key(key))?;
+            .handle(action, state)
+            .or_else(|| keys::global(action))?;
         Some(keys::with_count(cmd, count))
     }
 
@@ -231,7 +369,7 @@ impl Ui {
         if let Some(row) = state.selected_row() {
             self.modal = Some(Modal::Confirm {
                 prompt: format!("{verb} {}?", row.item.reference),
-                action,
+                then: Command::Perform(action),
             });
         }
     }
@@ -285,22 +423,75 @@ impl Ui {
             Command::Approve => self.confirm(&app.state, "Approve", ForgeAction::Approve),
             Command::Unapprove => self.confirm(&app.state, "Unapprove", ForgeAction::Unapprove),
             Command::Merge => self.confirm(&app.state, "Merge", ForgeAction::Merge),
-            Command::ClearTodo => app.perform(ForgeAction::MarkTodoDone),
+            Command::MarkDone => app.perform(ForgeAction::MarkDone),
             Command::Perform(action) => app.perform(action),
             Command::Filter => {
                 self.modal = Some(Modal::input(InputPurpose::Filter, app.state.filter.clone()))
             }
             Command::FilterEpic(epic) => app.state.set_epic_filter(epic),
             Command::ToggleDeferred => app.state.toggle_deferred(),
+            Command::ToggleChunks => app.state.toggle_chunks(),
             Command::ToggleForge(name) => app.toggle_forge(name),
             Command::ClearFilters => {
                 app.state.set_filter(String::new());
                 app.state.set_epic_filter(None);
             }
             Command::Help => self.modal = Some(Modal::Help),
-            Command::ShiftDay(days) => app.shift_day(days),
+            Command::LogDay(days) => app.shift_day(days),
+            Command::PlanDay(to) => app.move_plan_day(to),
+            Command::SelectKey(key) => app.state.select(key),
+            Command::Shift(days) => {
+                if let Some(key) = selected_key(app) {
+                    app.shift(&key, days)
+                }
+            }
+            Command::Reorder(delta) => {
+                if let Some(key) = selected_key(app) {
+                    app.reorder(&key, delta)
+                }
+            }
+            Command::Grab => {
+                if let Some(key) = selected_key(app) {
+                    app.toggle_grab(&key)
+                }
+            }
+            Command::Drop { day, at } => {
+                let day = day.unwrap_or(app.state.plan_day);
+                app.drop_grabbed(day, at)
+            }
+            Command::ScheduleAt => self.ask_about_selected(&mut app.state, InputPurpose::Schedule),
+            // Starts empty: a pre-filled `2h` with `90m` typed after it would read as 3h30m.
+            Command::Estimate => self.ask_about_selected(&mut app.state, InputPurpose::Estimate),
+            Command::ScheduleTo(input) => {
+                if let Some(key) = selected_key(app) {
+                    app.schedule_at(&key, &input)
+                }
+            }
+            Command::SetEstimate(input) => {
+                if let Some(key) = selected_key(app) {
+                    app.set_estimate(&key, &input)
+                }
+            }
+            Command::BreakDown => self.break_down(app, terminal)?,
+            Command::Delete if app.state.selected_row().is_some() => {
+                let row = app.state.selected_row().expect("checked above");
+                self.modal = Some(Modal::Confirm {
+                    prompt: format!("Delete \"{}\"?", row.item.title),
+                    then: Command::DeleteTask(row.item.key().to_string()),
+                });
+            }
+            Command::Delete => app.state.notify("Nothing selected", true),
+            Command::DeleteTask(key) => app.delete_task(&key),
             Command::FocusNext => self.view().cycle_focus(1),
             Command::FocusPrev => self.view().cycle_focus(-1),
+            Command::FocusToward(toward) => {
+                let body = self.body;
+                // Past forgelink's edge the terminal's panes come next, and when nothing is
+                // beyond either, focus wraps to forgelink's far side.
+                if !self.view().focus_toward(toward, body) && !term::hand_off(toward) {
+                    self.view().focus_wrap(toward, body);
+                }
+            }
             Command::Split(dir) => {
                 self.modal = Some(Modal::Picker {
                     placement: Placement::Split(dir),
@@ -377,6 +568,7 @@ impl Ui {
             header,
         );
 
+        self.body = body;
         let view = &mut self.views[self.current];
         for (id, rect) in view.root.areas(body) {
             let focused = id == view.focus;
@@ -418,16 +610,36 @@ impl Ui {
                 if m.error { theme::BAD } else { theme::GOOD },
             ));
         } else {
-            let hints = self.view().focused().hints();
-            for (key, what) in
-                hints
-                    .iter()
-                    .chain(&[("Tab", "pane"), ("^w", "window"), ("?", "help")])
-            {
-                spans.push(Span::styled(*key, theme::KEY));
+            for (keys, what) in keys::footer_entries(&state.keys, self.view().focused().hints()) {
+                spans.push(Span::styled(keys, theme::KEY));
                 spans.push(Span::styled(format!(" {what}  "), theme::DIM));
             }
         }
         frame.render_widget(Line::from(spans), area);
+    }
+}
+
+/// The selected row's key, or a notice that nothing is selected.
+fn selected_key(app: &mut App) -> Option<String> {
+    let key = app.state.selected.clone();
+    if key.is_none() {
+        app.state.notify("Nothing selected", true);
+    }
+    key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_and_default_views_build_with_plan_first() {
+        let cfg: crate::config::Config = toml::from_str(crate::config::EXAMPLE).unwrap();
+        for specs in [cfg.views, default_views()] {
+            assert_eq!(specs[0].name, "Plan");
+            for spec in &specs {
+                View::from_spec(spec).unwrap_or_else(|e| panic!("{}: {e:#}", spec.name));
+            }
+        }
     }
 }

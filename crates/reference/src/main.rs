@@ -1,4 +1,4 @@
-//! forgelink (reference): forge issues, MRs and TODOs as tasks, tracked with Taskwarrior and
+//! forgelink (reference): forge issues and MRs as tasks, tracked with Taskwarrior and
 //! Timewarrior.
 //!
 //! Layers, from the bottom up – each only knows about the ones below it:
@@ -11,8 +11,10 @@
 mod app;
 mod config;
 mod forge;
+mod keys;
 mod model;
 mod next_steps;
+mod plan;
 mod review;
 mod sort;
 mod store;

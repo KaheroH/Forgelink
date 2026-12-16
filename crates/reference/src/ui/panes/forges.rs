@@ -1,15 +1,15 @@
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyEvent},
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
 
-use super::Pane;
+use super::{Hint, Pane};
 use crate::app::AppState;
 use crate::config::TimeMode;
+use crate::keys::Action;
 use crate::ui::{Command, theme};
 
 /// Each forge's connection status, and the switch for hiding its items.
@@ -57,7 +57,13 @@ impl Pane for Forges {
                 Span::styled(format!("{:<10}", f.name), name_style),
                 Span::raw(" "),
                 status,
-                Span::styled(format!(" · {} items{when}", f.items.len()), theme::DIM),
+                Span::styled(
+                    format!(
+                        " · {} items{when}",
+                        f.items.iter().filter(|i| !i.is_done()).count()
+                    ),
+                    theme::DIM,
+                ),
             ]));
             if let Some(e) = &f.error {
                 lines.push(Line::styled(format!("  {e}"), theme::BAD));
@@ -76,12 +82,12 @@ impl Pane for Forges {
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
     }
 
-    fn handle_key(&mut self, key: KeyEvent, state: &AppState) -> Option<Command> {
+    fn handle(&mut self, action: Action, state: &AppState) -> Option<Command> {
         let last = state.forges.len().checked_sub(1)?;
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => self.cursor = (self.cursor + 1).min(last),
-            KeyCode::Char('k') | KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Char(' ') => {
+        match action {
+            Action::Down => self.cursor = (self.cursor + 1).min(last),
+            Action::Up => self.cursor = self.cursor.saturating_sub(1),
+            Action::HideForge => {
                 return Some(Command::ToggleForge(state.forges[self.cursor].name.clone()));
             }
             _ => return None,
@@ -89,7 +95,10 @@ impl Pane for Forges {
         Some(Command::Redraw)
     }
 
-    fn hints(&self) -> &'static [(&'static str, &'static str)] {
-        &[("j/k", "move"), ("Space", "hide/show items")]
+    fn hints(&self) -> &'static [Hint] {
+        &[
+            (&[Action::Down, Action::Up], "move"),
+            (&[Action::HideForge], "hide/show items"),
+        ]
     }
 }
