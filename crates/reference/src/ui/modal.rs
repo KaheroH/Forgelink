@@ -1,0 +1,211 @@
+//! Popups that take every key while open: text input, confirmation, the pane picker and help.
+
+use ratatui::{
+    Frame,
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    layout::Rect,
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Clear, Paragraph, Wrap},
+};
+
+use super::keys::KEYS;
+use super::layout::SplitDir;
+use super::panes::REGISTRY;
+use super::{Command, Placement, theme};
+use crate::app::AppState;
+use crate::forge::ForgeAction;
+
+pub enum Modal {
+    Input {
+        purpose: InputPurpose,
+        buffer: String,
+    },
+    Confirm {
+        prompt: String,
+        action: ForgeAction,
+    },
+    Picker {
+        placement: Placement,
+        index: usize,
+    },
+    Help,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum InputPurpose {
+    Annotate,
+    Filter,
+    /// A date for `0R`, in anything `task calc` reads.
+    ReviewUntil,
+}
+
+impl Modal {
+    pub fn input(purpose: InputPurpose, buffer: String) -> Modal {
+        Modal::Input { purpose, buffer }
+    }
+
+    /// Handle a key. Returns the modal if it stays open, and the command the key produced.
+    pub fn handle(self, key: KeyEvent, state: &mut AppState) -> (Option<Modal>, Option<Command>) {
+        match self {
+            Modal::Help => (None, None),
+            Modal::Confirm { action, .. } => {
+                let yes = matches!(key.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter);
+                (None, yes.then_some(Command::Perform(action)))
+            }
+            Modal::Picker { placement, index } => {
+                let len = REGISTRY.len();
+                let moved = |index| (Some(Modal::Picker { placement, index }), None);
+                match key.code {
+                    KeyCode::Char('j') | KeyCode::Down => moved((index + 1) % len),
+                    KeyCode::Char('k') | KeyCode::Up => moved((index + len - 1) % len),
+                    KeyCode::Enter => (None, Some(Command::Place(placement, REGISTRY[index].name))),
+                    KeyCode::Esc | KeyCode::Char('q') => (None, None),
+                    _ => moved(index),
+                }
+            }
+            Modal::Input {
+                purpose,
+                mut buffer,
+            } => {
+                match key.code {
+                    KeyCode::Esc => {
+                        if purpose == InputPurpose::Filter {
+                            state.set_filter(String::new());
+                        }
+                        return (None, None);
+                    }
+                    KeyCode::Enter => return (None, submit(purpose, buffer.trim())),
+                    KeyCode::Backspace => drop(buffer.pop()),
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        buffer.clear()
+                    }
+                    KeyCode::Char(c) => buffer.push(c),
+                    _ => {}
+                }
+                if purpose == InputPurpose::Filter {
+                    // Filter as you type.
+                    state.set_filter(buffer.clone());
+                }
+                (Some(Modal::Input { purpose, buffer }), None)
+            }
+        }
+    }
+
+    pub fn draw(&self, frame: &mut Frame, state: &AppState) {
+        let area = frame.area();
+        match self {
+            Modal::Input { purpose, buffer } => {
+                let what = state
+                    .selected_row()
+                    .map_or("", |r| r.item.reference.as_str());
+                let title = match purpose {
+                    InputPurpose::Filter => " Filter (Enter keeps, Esc clears) ".to_string(),
+                    InputPurpose::Annotate => format!(" What did you do on {what}? "),
+                    InputPurpose::ReviewUntil => {
+                        format!(" Hide {what} until… (fri, eow, +3d, 2026-12-15) ")
+                    }
+                };
+                let rect = centered(area, 60, 3);
+                frame.render_widget(Clear, rect);
+                frame.render_widget(
+                    Paragraph::new(format!("{buffer}▏"))
+                        .block(Block::bordered().title(title).border_style(theme::FOCUS)),
+                    rect,
+                );
+            }
+            Modal::Confirm { prompt, .. } => {
+                let rect = centered(area, 40, 3);
+                frame.render_widget(Clear, rect);
+                let line = Line::from(vec![
+                    Span::raw(format!("{prompt}  ")),
+                    Span::styled("y", theme::KEY),
+                    Span::raw("es / "),
+                    Span::styled("n", theme::KEY),
+                    Span::raw("o"),
+                ]);
+                frame.render_widget(
+                    Paragraph::new(line).block(
+                        Block::bordered()
+                            .title(" Confirm ")
+                            .border_style(theme::WARN),
+                    ),
+                    rect,
+                );
+            }
+            Modal::Picker { placement, index } => {
+                let title = match placement {
+                    Placement::Split(SplitDir::Row) => " Split side by side with… ",
+                    Placement::Split(SplitDir::Column) => " Split stacked with… ",
+                    Placement::NewView => " New view with… ",
+                };
+                let lines: Vec<Line> = REGISTRY
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| {
+                        let style = if i == *index {
+                            Style::new().add_modifier(Modifier::REVERSED)
+                        } else {
+                            Style::new()
+                        };
+                        Line::from(vec![
+                            Span::styled(format!("{:<8}", k.name), style),
+                            Span::styled(format!(" {}", k.about), theme::DIM),
+                        ])
+                    })
+                    .collect();
+                let rect = centered(area, 60, lines.len() as u16 + 2);
+                frame.render_widget(Clear, rect);
+                frame.render_widget(
+                    Paragraph::new(lines)
+                        .block(Block::bordered().title(title).border_style(theme::FOCUS)),
+                    rect,
+                );
+            }
+            Modal::Help => {
+                let lines: Vec<Line> = KEYS
+                    .iter()
+                    .map(|(k, what)| {
+                        Line::from(vec![
+                            Span::styled(format!("{k:<14}"), theme::KEY),
+                            Span::raw(*what),
+                        ])
+                    })
+                    .collect();
+                let rect = centered(area, 60, lines.len() as u16 + 2);
+                frame.render_widget(Clear, rect);
+                frame.render_widget(
+                    Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                        Block::bordered()
+                            .title(" Keys (any key closes) ")
+                            .border_style(theme::FOCUS),
+                    ),
+                    rect,
+                );
+            }
+        }
+    }
+}
+
+/// What Enter does with the text typed. The filter has applied as you typed, so it only closes.
+fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
+    if text.is_empty() {
+        return None;
+    }
+    match purpose {
+        InputPurpose::Annotate => Some(Command::Note(text.to_string())),
+        InputPurpose::ReviewUntil => Some(Command::ReviewUntil(text.to_string())),
+        InputPurpose::Filter => None,
+    }
+}
+
+fn centered(area: Rect, percent_width: u16, height: u16) -> Rect {
+    let width = (area.width * percent_width / 100).max(30).min(area.width);
+    let height = height.min(area.height);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 3,
+        width,
+        height,
+    )
+}

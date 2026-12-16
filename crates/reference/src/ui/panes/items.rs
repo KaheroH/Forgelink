@@ -117,7 +117,11 @@ impl Pane for Items {
             } else if item.is_waiting(today) {
                 Span::styled("◌", theme::DIM)
             } else {
-                Span::raw(" ")
+                match state.deferred(item, today) {
+                    Some(Deferred::Waiting) => Span::styled("◌", theme::DIM),
+                    Some(Deferred::Reviewed(_)) => Span::styled("✓", theme::DIM),
+                    None => Span::raw(" "),
+                }
             };
             let mut cells = vec![
                 Cell::from(marker),

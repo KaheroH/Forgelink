@@ -2,10 +2,11 @@
 //! Timewarrior.
 //!
 //! Layers, from the bottom up – each only knows about the ones below it:
-//!   model, next_steps   plain data and pure rules
-//!   forge, tracker      I/O: HTTP APIs and the task/timew CLIs
-//!   app                 state + background jobs, no drawing
-//!   ui                  views, panes, keys
+//!   model, next_steps, sort, review   plain data and pure rules
+//!   forge, tracker, store             I/O: HTTP APIs, the task/timew CLIs, the state file
+//!   app                               state + background jobs, no drawing
+//!   ui                                views, panes, keys
+//! `trace` sits beside them all: logging, and the trace ID each user action carries.
 
 mod app;
 mod config;
@@ -19,10 +20,11 @@ mod telemetry;
 mod tracker;
 mod ui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
+use tracing::{error, info, info_span, warn};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -91,6 +93,28 @@ fn main() -> Result<()> {
             ui::run(&mut app, &views)
         }
     }
+    result
+}
+
+fn run(command: Option<Cmd>, path: &Path) -> Result<()> {
+    let cfg = config::load(path)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    // Startup is an action of its own: the first fetches log under its trace ID.
+    let id = trace::new_id();
+    let startup = trace::enter(&id);
+    let span = info_span!("startup", trace_id = %id).entered();
+
+    if let Some(Cmd::List) = command {
+        return runtime.block_on(list(&cfg));
+    }
+    let mut app = app::App::new(&cfg, runtime.handle().clone())?;
+    let views = if cfg.views.is_empty() {
+        ui::default_views()
+    } else {
+        cfg.views.clone()
+    };
+    drop((span, startup));
+    ui::run(&mut app, &views)
 }
 
 async fn list(cfg: &config::Config) -> Result<()> {
@@ -111,7 +135,10 @@ async fn list(cfg: &config::Config) -> Result<()> {
                     );
                 }
             }
-            Err(e) => println!("{} – error: {e:#}", fc.name),
+            Err(e) => {
+                warn!(forge = %fc.name, error = %format!("{e:#}"), "fetch failed");
+                println!("{} – error: {e:#}", fc.name)
+            }
         }
     }
     Ok(())

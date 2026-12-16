@@ -11,6 +11,7 @@ ui/          views, panes, keys            ← drawing and input
 app.rs       state + background jobs       ← no drawing
 forge/       GitLab, GitHub over HTTP      ← I/O
 tracker/     task and timew CLIs           ← I/O
+store.rs     the state file                ← I/O
 model.rs     WorkItem and friends          ← plain data
 next_steps.rs, plan.rs  rules over items  ← pure functions
 ```
@@ -41,7 +42,11 @@ Panes get `&AppState`, never `&mut`. Shared state such as the selection and filt
 
 GitLab costs 2 extra requests per MR, because the list endpoint omits the pipeline and approvals. GraphQL would get everything in a single query. That's a good exercise, and it changes nothing above `forge/`.
 
-Data is never cached to disk, so startup always waits on the network. Persisting the last fetch (e.g. to `~/.cache/forgelink/`) and refreshing in the background would make startup instant.
+Tracking follows Timewarrior by watching its data directory with `notify` and re-reading after a 200 ms settle, rather than polling. The watcher calls back on its own thread, so it only sends a `Msg` and `App` decides what to do with it, the same as any background job.
+
+Reviews live in a state file instead of Taskwarrior. Reusing `wait` would have meant a task for every item glanced at, and `sync_dates` would fight it whenever the forge has a start date. A review records what the item looked like (its TODO, its pipeline, the time), so `review::Review::lapsed` can tell when it deserves another look.
+
+Forge data is never cached to disk, so startup always waits on the network. Persisting the last fetch (e.g. to `~/.cache/forgelink/`) and refreshing in the background would make startup instant.
 
 `plan.rs` reads `app::Row` (a `WorkItem` with its next steps and priority) because that's what the panes hold, which bends the layering above: a pure module reaching up into `app.rs`. `Row` is plain data, so nothing breaks, but moving it into its own module below both would make the diagram true again.
 

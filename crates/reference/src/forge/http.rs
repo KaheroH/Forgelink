@@ -1,7 +1,12 @@
-//! Bits shared by the HTTP forges: token lookup and turning error responses into messages.
+//! Bits shared by the HTTP forges: an API client with token lookup, and turning error
+//! responses into messages.
+
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use reqwest::{RequestBuilder, Response, StatusCode};
+use reqwest::{Method, Response, StatusCode};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 use tokio::{process::Command, sync::Mutex};
 use tracing::{debug, info, instrument};
 
@@ -47,7 +52,7 @@ impl TokenSource {
     /// Logs only that the command ran and how it ended – never what it printed.
     #[instrument(level = "debug", skip(self), fields(cmd = %self.cmd), err)]
     async fn fetch(&self) -> Result<String> {
-        let out = Command::new("sh")
+        let out = crate::trace::tag(&mut Command::new("sh"))
             .arg("-c")
             .arg(&self.cmd)
             .output()
@@ -117,7 +122,7 @@ pub async fn check(resp: Response) -> Result<Response> {
     bail!("{status} from {url}: {body}")
 }
 
-pub fn client() -> Result<reqwest::Client> {
+fn client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent(concat!("forgelink/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(30))

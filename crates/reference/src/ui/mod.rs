@@ -1,34 +1,34 @@
 //! The terminal UI: views (tabs) of panes, modal popups, and the key → `Command` → effect loop.
 //!
-//! Keys flow through four layers, first match wins:
+//! Keys flow through five layers, first match wins:
 //!   1. an open modal (input box, confirmation, pane picker, help)
 //!   2. a pending Ctrl-w window command
-//!   3. the focused pane's own keys (`Pane::handle_key`)
-//!   4. the global bindings in `global_key`
+//!   3. a digit, which builds up a count for the next key
+//!   4. the focused pane's own keys (`Pane::handle_key`)
+//!   5. the global bindings in `keys::global_key`
 //!
-//! Every layer produces a `Command`, and `execute` is the one place commands take effect.
+//! Every layer produces a `Command`, and `execute` is the one place commands take effect. Each
+//! command runs under a fresh trace ID, so the log shows everything one key set off.
 
+mod editor;
+mod keys;
 pub mod layout;
+mod modal;
 mod panes;
 mod theme;
 mod view;
 
-use std::io::Write;
 use std::time::Duration;
 
 use anyhow::Result;
 use ratatui::{
     DefaultTerminal, Frame,
-    crossterm::{
-        event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-        execute,
-        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
-    },
+    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     layout::{Alignment, Constraint, Layout, Rect},
-    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Tabs},
 };
+use tracing::{debug, info_span};
 
 use crate::app::{App, AppState, DayMove};
 use crate::config::ViewSpec;
@@ -38,7 +38,8 @@ use crate::plan::editor;
 use crate::sort::{ItemSort, Sort};
 use crate::telemetry;
 use layout::{LayoutSpec, SplitDir};
-use panes::{REGISTRY, hm};
+use modal::{InputPurpose, Modal};
+use panes::hm;
 use view::View;
 
 #[derive(Debug, Clone)]
@@ -54,6 +55,11 @@ pub enum Command {
     StopTracking,
     Annotate,
     Note(String),
+    /// Hide the selected item for this many days, tomorrow by default, or unhide it.
+    Review(Option<u32>),
+    /// Ask for the date to hide the selected item until.
+    ReviewPrompt,
+    ReviewUntil(String),
     Open,
     OpenUrl(String),
     Comment,
@@ -256,6 +262,8 @@ struct Ui {
     current: usize,
     modal: Option<Modal>,
     ctrl_w: bool,
+    /// Digits typed so far, waiting for the key they count.
+    count: Option<u32>,
     quit: bool,
 }
 
@@ -329,6 +337,7 @@ pub fn run(app: &mut App, specs: &[ViewSpec]) -> Result<()> {
         current: 0,
         modal: None,
         ctrl_w: false,
+        count: None,
         quit: false,
     };
     let mut terminal = ratatui::init();
@@ -535,6 +544,13 @@ impl Ui {
                 None
             }
         }
+        let count = self.count.take();
+        let cmd = self
+            .view()
+            .focused()
+            .handle_key(key, state)
+            .or_else(|| keys::global_key(key))?;
+        Some(keys::with_count(cmd, count))
     }
 
     fn confirm(&mut self, state: &AppState, verb: &str, action: ForgeAction) {
@@ -569,14 +585,13 @@ impl Ui {
             Command::ToggleByType => app.state.toggle_by_type(),
             Command::ToggleTracking => app.toggle_tracking(),
             Command::StopTracking => app.stop_tracking(),
-            Command::Annotate if app.state.selected_row().is_some() => {
-                self.modal = Some(Modal::Input {
-                    purpose: InputPurpose::Annotate,
-                    buffer: String::new(),
-                })
-            }
-            Command::Annotate => app.state.notify("Nothing selected", true),
+            Command::Annotate => self.ask_about_selected(&mut app.state, InputPurpose::Annotate),
             Command::Note(text) => app.annotate(text),
+            Command::Review(days) => app.review(days),
+            Command::ReviewPrompt => {
+                self.ask_about_selected(&mut app.state, InputPurpose::ReviewUntil)
+            }
+            Command::ReviewUntil(expr) => app.review_until(expr),
             Command::Open => app.open_selected(),
             Command::OpenUrl(url) => app.open_url(&url),
             Command::Comment => {
@@ -584,7 +599,7 @@ impl Ui {
                     return Ok(());
                 };
                 let header = format!("Comment on {} – {}", row.item.reference, row.item.title);
-                match edit_text(terminal, &header)? {
+                match editor::edit_text(terminal, &header)? {
                     Some(body) => app.perform(ForgeAction::Comment(body)),
                     None => app.state.notify("Comment cancelled", false),
                 }
@@ -595,10 +610,7 @@ impl Ui {
             Command::MarkDone => app.perform(ForgeAction::MarkDone),
             Command::Perform(action) => app.perform(action),
             Command::Filter => {
-                self.modal = Some(Modal::Input {
-                    purpose: InputPurpose::Filter,
-                    buffer: app.state.filter.clone(),
-                })
+                self.modal = Some(Modal::input(InputPurpose::Filter, app.state.filter.clone()))
             }
             Command::FilterEpic(epic) => app.state.set_epic_filter(epic),
             Command::ToggleWaiting => app.state.toggle_waiting(),
@@ -749,22 +761,23 @@ impl Ui {
         }
 
         self.draw_footer(frame, footer, state);
-        self.draw_modal(frame, state);
+        if let Some(modal) = &self.modal {
+            modal.draw(frame, state);
+        }
     }
 
     fn draw_footer(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {
-        let mut spans = match &state.tracking.active {
-            Some(a) => vec![Span::styled(
-                format!(
-                    " ⏱ {} {} ",
-                    a.description,
-                    hm(chrono::Local::now() - a.since)
-                ),
+        let mut spans = match &state.tracking.running {
+            Some(i) => vec![Span::styled(
+                format!(" ⏱ {} {} ", i.title(), hm(i.duration())),
                 theme::TRACKING,
             )],
             None => vec![Span::styled(" not tracking ", theme::DIM)],
         };
         spans.push(Span::styled("│ ", theme::DIM));
+        if let Some(n) = self.count {
+            spans.push(Span::styled(format!("{n}…  "), theme::KEY));
+        }
         if self.ctrl_w {
             spans.push(Span::styled(
                 "^w: v split │ s stack │ c close │ n new view │ x close view │ w next",
