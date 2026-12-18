@@ -68,7 +68,9 @@ pub fn enhance() {
 pub fn release() {
     // The shell retitles the pane at its next prompt; until then an empty title hands the keys back.
     set_title("");
-    set_user_var("forgelink", "");
+    // "0" rather than empty: WezTerm may ignore an empty value and keep the old "1", and the
+    // pane would go on passing Ctrl-h/n/e/i to the shell after forgelink quits.
+    set_user_var("forgelink", "0");
     if PUSHED.swap(false, Ordering::Relaxed) {
         debug!("turning the kitty keyboard protocol off");
         if let Err(e) = execute!(std::io::stdout(), PopKeyboardEnhancementFlags) {

@@ -11,7 +11,7 @@ use ratatui::{
 
 use super::keys::help_entries;
 use super::layout::SplitDir;
-use super::panes::{REGISTRY, chunk_lines};
+use super::panes::{REGISTRY, chunk_lines, link_lines};
 use super::{Command, Placement, theme};
 use crate::app::AppState;
 use crate::keys::Action;
@@ -50,6 +50,8 @@ pub enum InputPurpose {
     Schedule,
     /// An estimate for the selected task; empty goes back to the default.
     Estimate,
+    /// A link for the selected task: a URL, then a title.
+    Link,
 }
 
 impl Modal {
@@ -64,6 +66,20 @@ impl Modal {
             Modal::Parent { item, from } => match key.code {
                 KeyCode::Esc => (None, None),
                 // A plain task's key isn't a web page; the popup says so and stays put.
+                // A digit opens the task's link with that number.
+                KeyCode::Char(c @ '1'..='9') => {
+                    let n = c as usize - '1' as usize;
+                    let url = state
+                        .rows
+                        .iter()
+                        .find(|r| r.item.key() == from)
+                        .and_then(|r| r.item.planning.links.get(n))
+                        .map(|l| l.url.clone());
+                    match url {
+                        Some(url) => (None, Some(Command::OpenUrl(url))),
+                        None => (Some(Modal::Parent { item, from }), None),
+                    }
+                }
                 _ if opens(&key, state) && item.starts_with(TASK_URL) => {
                     (Some(Modal::Parent { item, from }), None)
                 }
@@ -132,6 +148,9 @@ impl Modal {
                     InputPurpose::Schedule => {
                         " Schedule for (fri, eow, today+3d, 2026-12-18; empty unschedules) "
                             .to_string()
+                    }
+                    InputPurpose::Link => {
+                        format!(" Link {what} to: a URL, then a title if you like ")
                     }
                     InputPurpose::Estimate => {
                         let default = format_estimate(state.plan.default_estimate());
@@ -253,8 +272,25 @@ fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
     match purpose {
         InputPurpose::Annotate => Some(Command::Note(text.to_string())),
         InputPurpose::ReviewUntil => Some(Command::ReviewUntil(text.to_string())),
+        InputPurpose::Link => Some(Command::SaveLink(text.to_string())),
         InputPurpose::Filter | InputPurpose::Schedule | InputPurpose::Estimate => None,
     }
+}
+
+/// The links on the task the popup was opened from, headed with its title when that isn't
+/// the item the popup is about.
+fn from_links(from: &str, state: &AppState, named: bool) -> Vec<Line<'static>> {
+    let Some(row) = state.rows.iter().find(|r| r.item.key() == from) else {
+        return vec![];
+    };
+    let mut lines = link_lines(&row.item);
+    if let Some(heading) = lines.get_mut(1).filter(|_| named) {
+        *heading = Line::styled(
+            format!("Links on \"{}\"", row.item.title),
+            Style::new().add_modifier(Modifier::BOLD),
+        );
+    }
+    lines
 }
 
 /// Enter, or whatever `open` is bound to (`o`).
@@ -287,6 +323,9 @@ fn parent_lines(item: &str, from: &str, state: &AppState) -> (String, Vec<Line<'
                 lines.push(field("labels", Span::raw(i.labels.join(", "))));
             }
             lines.extend(chunk_lines(i, state, Some(from)));
+            if item != from {
+                lines.extend(from_links(from, state, true));
+            }
             if item == from {
                 format!(" {} ", i.reference)
             } else {
@@ -301,7 +340,20 @@ fn parent_lines(item: &str, from: &str, state: &AppState) -> (String, Vec<Line<'
             " Parent ".to_string()
         }
     };
+    if item == from {
+        lines.extend(from_links(from, state, false));
+    }
     lines.push(Line::default());
+    let has_links = state
+        .rows
+        .iter()
+        .any(|r| r.item.key() == from && !r.item.planning.links.is_empty());
+    if has_links {
+        lines.push(Line::from(vec![
+            Span::styled("1-9", theme::KEY),
+            Span::styled(" opens that link", theme::DIM),
+        ]));
+    }
     lines.push(if item.starts_with(TASK_URL) {
         Line::from(vec![
             Span::styled("Esc", theme::KEY),

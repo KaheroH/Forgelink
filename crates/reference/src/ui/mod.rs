@@ -101,6 +101,8 @@ pub enum Command {
     ScheduleTo(String),
     Estimate,
     SetEstimate(String),
+    AddLink,
+    SaveLink(String),
     BreakDown,
     Delete,
     DeleteTask(String),
@@ -487,6 +489,12 @@ impl Ui {
             Command::SetEstimate(input) => {
                 if let Some(key) = selected_key(app) {
                     app.set_estimate(&key, &input)
+                }
+            }
+            Command::AddLink => self.ask_about_selected(&mut app.state, InputPurpose::Link),
+            Command::SaveLink(input) => {
+                if let Some(key) = selected_key(app) {
+                    app.add_link(&key, &input)
                 }
             }
             Command::BreakDown => self.break_down(app, terminal)?,

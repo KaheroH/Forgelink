@@ -76,6 +76,8 @@ pub enum Action {
     Estimate,
     BreakDown,
     Delete,
+    /// Save a link (documentation, say) on the selected task, as an annotation.
+    AddLink,
 }
 
 impl Action {
@@ -149,6 +151,7 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::Estimate, &["~"]),
     (Action::BreakDown, &["b"]),
     (Action::Delete, &["D"]),
+    (Action::AddLink, &["L"]),
 ];
 
 /// One key, as the keymap compares them: Shift is folded into the character (`H`, not S-h),

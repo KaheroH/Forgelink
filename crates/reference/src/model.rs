@@ -181,6 +181,50 @@ pub struct Planning {
     pub parent: Option<String>,
     /// The day it was finished, for a completed task. Such tasks only show as done on the plan.
     pub completed: Option<NaiveDate>,
+    /// Documentation and the like, added with `L`, oldest first.
+    pub links: Vec<Link>,
+}
+
+/// A link saved on a task, kept as a Taskwarrior annotation `link: <url> <title>`. The prefix
+/// tells it apart from an ordinary note that happens to contain a URL.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    pub url: String,
+    pub title: Option<String>,
+}
+
+impl Link {
+    const PREFIX: &str = "link: ";
+
+    /// What `L` was given: the URL first, then an optional title.
+    pub fn from_input(input: &str) -> Option<Link> {
+        let input = input.trim();
+        let (url, title) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return None;
+        }
+        let title = title.trim();
+        Some(Link {
+            url: url.to_string(),
+            title: (!title.is_empty()).then(|| title.to_string()),
+        })
+    }
+
+    /// The link an annotation holds, if it's one `L` wrote.
+    pub fn from_annotation(text: &str) -> Option<Link> {
+        Link::from_input(text.strip_prefix(Link::PREFIX)?)
+    }
+
+    pub fn annotation(&self) -> String {
+        match &self.title {
+            Some(title) => format!("{}{} {title}", Link::PREFIX, self.url),
+            None => format!("{}{}", Link::PREFIX, self.url),
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.url)
+    }
 }
 
 impl WorkItem {
@@ -357,6 +401,33 @@ pub(crate) fn sample(url: &str) -> WorkItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_round_trip_through_annotations() {
+        let link = Link::from_input("  https://docs.rs/ratatui  Ratatui docs ").unwrap();
+        assert_eq!(link.url, "https://docs.rs/ratatui");
+        assert_eq!(link.label(), "Ratatui docs");
+        assert_eq!(
+            link.annotation(),
+            "link: https://docs.rs/ratatui Ratatui docs"
+        );
+        assert_eq!(Link::from_annotation(&link.annotation()), Some(link));
+
+        let bare = Link::from_input("http://wiki/x").unwrap();
+        assert_eq!(
+            (bare.title.as_deref(), bare.label()),
+            (None, "http://wiki/x")
+        );
+        assert_eq!(Link::from_annotation(&bare.annotation()), Some(bare));
+
+        assert_eq!(Link::from_input("docs.rs/ratatui"), None, "needs a scheme");
+        assert_eq!(Link::from_input(""), None);
+        assert_eq!(
+            Link::from_annotation("read https://docs.rs later"),
+            None,
+            "a note with a URL isn't a link"
+        );
+    }
 
     #[test]
     fn waits_until_the_start_date() {

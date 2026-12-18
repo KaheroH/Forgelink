@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{App, Job, Msg};
 use crate::forge;
-use crate::model::WorkItem;
+use crate::model::{Link, WorkItem};
 use crate::plan::editor::{Changes, DateSpec, chunk_description, parse_estimate};
 use crate::plan::{self, Plan, is_weekend};
 use crate::tracker::taskwarrior::{NewTask, PlanEdit, Taskwarrior};
@@ -428,6 +428,32 @@ impl App {
                 Some(e) => format!("Estimate set to {}", plan::editor::format_estimate(e)),
                 None => "Estimate cleared".into(),
             })
+        });
+    }
+
+    /// `L`: save a link on a task, as a `link:` annotation, so it shows in the popup and the
+    /// detail pane.
+    pub fn add_link(&mut self, key: &str, input: &str) {
+        let Some(link) = Link::from_input(input) else {
+            self.state.notify(
+                "Start with the URL (https://…), then a title if you like",
+                true,
+            );
+            return;
+        };
+        let Some(uuid) = self.item(key).and_then(WorkItem::task_uuid) else {
+            self.state.notify(
+                "Links go on tasks – break the item down and link a chunk",
+                true,
+            );
+            return;
+        };
+        debug!(%key, url = %link.url, title = link.title.as_deref(), "adding a link");
+        self.patch(key, |item| item.planning.links.push(link.clone()));
+        let tw = self.tw.clone();
+        self.plan_write(async move {
+            tw.annotate(uuid, &link.annotation()).await?;
+            Ok(format!("Linked {}", link.label()))
         });
     }
 

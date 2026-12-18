@@ -113,6 +113,28 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
 }
 
 /// For an issue or MR: its chunks, open ones by day, then the finished ones.
+/// `item`'s links, numbered: the popup opens them by number.
+pub(crate) fn link_lines(item: &WorkItem) -> Vec<Line<'static>> {
+    if item.planning.links.is_empty() {
+        return vec![];
+    }
+    let mut lines = vec![
+        Line::default(),
+        Line::styled("Links", Style::new().add_modifier(Modifier::BOLD)),
+    ];
+    for (i, link) in item.planning.links.iter().enumerate() {
+        let mut spans = vec![
+            Span::styled(format!("  {} ", i + 1), theme::KEY),
+            Span::raw(link.label().to_string()),
+        ];
+        if link.title.is_some() {
+            spans.push(Span::styled(format!("  {}", link.url), theme::DIM));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines
+}
+
 /// `item`'s chunks: open ones by day, then unplanned, then finished. `current` gets a marker.
 pub(crate) fn chunk_lines(
     item: &WorkItem,
@@ -234,6 +256,7 @@ impl Pane for Detail {
             lines.push(field("due", due.format("%a %d %b %Y").to_string()));
         }
         lines.extend(planning_lines(row, state));
+        lines.extend(link_lines(item));
         if !item.labels.is_empty() {
             lines.push(field("labels", item.labels.join(", ")));
         }

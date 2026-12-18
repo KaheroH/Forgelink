@@ -109,6 +109,10 @@ const HELP: &[(&[Action], &str)] = &[
     ),
     (&[Action::Delete], "plan: delete the task"),
     (
+        &[Action::AddLink],
+        "link the task to docs (a URL, then a title)",
+    ),
+    (
         &[Action::Select],
         "plan: show the task's issue (Enter again opens it)",
     ),
@@ -188,6 +192,7 @@ pub fn global(action: Action) -> Option<Command> {
         Action::Estimate => Command::Estimate,
         Action::BreakDown => Command::BreakDown,
         Action::Delete => Command::Delete,
+        Action::AddLink => Command::AddLink,
         _ => return None,
     })
 }

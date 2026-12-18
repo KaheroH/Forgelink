@@ -102,6 +102,11 @@ pub fn task_item(task: Task) -> WorkItem {
             order: task.planorder,
             parent: task.forgeparent.clone().filter(|p| !p.is_empty()),
             completed,
+            links: task
+                .annotations
+                .iter()
+                .filter_map(|a| Link::from_annotation(&a.description))
+                .collect(),
         },
     }
 }
@@ -157,9 +162,14 @@ impl Forge for TaskSource {
         else {
             return Ok(vec![]);
         };
-        let skip = task.annotations.len().saturating_sub(super::COMMENTS);
-        Ok(task
+        // Links show in their own section, so they aren't comments too.
+        let notes: Vec<_> = task
             .annotations
+            .into_iter()
+            .filter(|a| Link::from_annotation(&a.description).is_none())
+            .collect();
+        let skip = notes.len().saturating_sub(super::COMMENTS);
+        Ok(notes
             .into_iter()
             .skip(skip)
             .filter_map(|a| {

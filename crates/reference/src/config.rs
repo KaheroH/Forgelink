@@ -62,7 +62,7 @@ history_days = 14
 # [keys]
 # down = ["j", "C-j"]
 # up = "k"
-# shift_later = "L"
+# shift_later = "K"
 # delete = []
 
 # One block per forge. `kind` picks the implementation (gitlab, github). `host` is a hostname

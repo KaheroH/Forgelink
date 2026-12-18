@@ -120,6 +120,8 @@ The `[id]` marks an existing chunk, and new lines have none. `~` is the estimate
 
 Deleting a line deletes that chunk. The status bar counts them and the log has each `task <uuid> delete`, and since Taskwarrior only marks a task deleted, `task <uuid> modify status:pending` brings it back.
 
+`L` links the selected task to documentation, or anything else worth having to hand: type the URL, then a title if you like. The link is saved as a Taskwarrior annotation, `link: <url> <title>`, so `task annotate <id> -- "link: https://… Title"` adds one from the command line too. Ordinary notes that merely contain a URL aren't links. Links show in the detail pane, and in the popup Enter opens on a plan task, where `1`–`9` open them.
+
 In the Work view, chunks fold into their issue and a chunks column shows progress (`1/4 · Wed 16`, the next day one is planned). `C` lists them as rows of their own. A chunk whose issue isn't on the list stays visible either way.
 
 The `[plan]` table sets the daily capacity, the default estimate, `warn_days`, and how many days of finished tasks to fetch (`cargo ref config --example` documents each).
@@ -164,6 +166,7 @@ H / I    move a day earlier / later                 N / E  reorder down / up
 x        grab (several)                             p     drop after the cursor, or on the day
 @        schedule by date (empty unschedules)       ~     set the estimate
 b        break down in $EDITOR                      D     delete a chunk (asks first)
+L        link the task to docs (URL, then title)
 M-1..9   switch view (bare digits are a count)      Tab   next pane
 [ / ]    previous / next view                       C-h C-n C-e C-i  focus the pane left / below / above / right
 ^w v     split side by side                        ^w s  split stacked
