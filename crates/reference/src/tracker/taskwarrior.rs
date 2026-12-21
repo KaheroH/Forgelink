@@ -247,7 +247,7 @@ impl Taskwarrior {
         name = "task",
         level = "debug",
         skip(self, stdin),
-        fields(stdin_bytes = stdin.map_or(0, <[u8]>::len)),
+        fields(peer = "task", stdin_bytes = stdin.map_or(0, <[u8]>::len)),
         err
     )]
     async fn run(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String> {

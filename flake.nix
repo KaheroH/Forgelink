@@ -71,7 +71,11 @@
               pname = bin;
               version = "0.1.0";
               src = ./.;
-              cargoLock.lockFile = ./Cargo.lock;
+              cargoLock = {
+    lockFile = ./Cargo.lock;
+    # git dependencies need a fixed-output hash; update it whenever the flowmap rev changes.
+    outputHashes."flowmap-0.1.0" = "sha256-ZiEn0mzO2CZGc5N/F1BQ09HKDmKVCRot2yoIPdYIuSo=";
+  };
               cargoBuildFlags = [ "-p" crate ];
               cargoTestFlags = [ "-p" crate ];
 

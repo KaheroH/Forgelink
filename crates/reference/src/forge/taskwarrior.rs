@@ -3,6 +3,7 @@
 //! It isn't a forge, but treating it as one means refreshing, routing actions and the Forges
 //! pane all work unchanged. That is the point of the trait: the app only knows `Forge`.
 
+use tracing::instrument;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -117,6 +118,7 @@ impl Forge for TaskSource {
         NAME
     }
 
+    #[instrument(skip_all, fields(forge = self.name()), err)]
     async fn fetch(&self) -> Result<Vec<WorkItem>> {
         let since =
             chrono::Local::now().date_naive() - chrono::Duration::days(self.history_days.into());
@@ -130,6 +132,7 @@ impl Forge for TaskSource {
         Ok(open.into_iter().chain(done).map(task_item).collect())
     }
 
+    #[instrument(skip_all, fields(forge = self.name(), item = %item.reference, action = action.verb()), err)]
     async fn perform(&self, item: &WorkItem, action: &ForgeAction) -> Result<String> {
         let uuid = Self::uuid(item)?;
         match action {
@@ -153,6 +156,7 @@ impl Forge for TaskSource {
     }
 
     /// Annotations, the nearest thing a task has to a discussion.
+    #[instrument(skip_all, fields(forge = self.name(), item = %item.reference), err)]
     async fn comments(&self, item: &WorkItem) -> Result<Vec<Comment>> {
         let Some(task) = self
             .tw

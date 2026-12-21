@@ -3,6 +3,7 @@
 //! One page of 100 per list is fetched; if you are assigned more than 100 open issues, the
 //! TUI is the least of your problems.
 
+use tracing::instrument;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -151,7 +152,7 @@ impl GitLab {
             web: base_url(host),
             // GitLab takes both personal access tokens and OAuth tokens as `Bearer`; the
             // `PRIVATE-TOKEN` header only works for the former.
-            api: Api::new(format!("{}/api/v4", base_url(host)), &cfg.token_cmd, &[])?,
+            api: Api::new(format!("{}/api/v4", base_url(host)), &cfg.token_cmd, &[], "gitlab")?,
             me: OnceCell::new(),
             epic_groups: cfg.epic_groups.clone(),
         })
@@ -302,6 +303,7 @@ impl Forge for GitLab {
         &self.name
     }
 
+    #[instrument(skip_all, fields(forge = self.name()), err)]
     async fn fetch(&self) -> Result<Vec<WorkItem>> {
         let me = self.me().await?.clone();
         const OPEN: &str = "state=opened&per_page=100";
@@ -345,6 +347,7 @@ impl Forge for GitLab {
         Ok(items)
     }
 
+    #[instrument(skip_all, fields(forge = self.name(), item = %item.reference, action = action.verb()), err)]
     async fn perform(&self, item: &WorkItem, action: &ForgeAction) -> Result<String> {
         use reqwest::Method;
         let kind = match item.kind {
@@ -390,6 +393,7 @@ impl Forge for GitLab {
         Ok(format!("{} {}", action.verb(), item.reference))
     }
 
+    #[instrument(skip_all, fields(forge = self.name()), err)]
     async fn epics(&self) -> Result<Vec<Epic>> {
         let me = self.me().await?.clone();
         let issues: Vec<Issue> = self
@@ -461,6 +465,7 @@ impl Forge for GitLab {
             .collect())
     }
 
+    #[instrument(skip_all, fields(forge = self.name(), item = %item.reference), err)]
     async fn comments(&self, item: &WorkItem) -> Result<Vec<Comment>> {
         let kind = match item.kind {
             ItemKind::Issue => "issues",

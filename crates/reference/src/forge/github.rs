@@ -3,6 +3,7 @@
 //! Lists come from the search API, which covers every repo I can see. Set `host` for GitHub
 //! Enterprise; it defaults to github.com.
 
+use tracing::instrument;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -110,7 +111,7 @@ impl GitHub {
         Ok(GitHub {
             name: cfg.name.clone(),
             web,
-            api: Api::new(api, &cfg.token_cmd, HEADERS)?,
+            api: Api::new(api, &cfg.token_cmd, HEADERS, "github")?,
             me: OnceCell::new(),
         })
     }
@@ -277,6 +278,7 @@ impl Forge for GitHub {
         &self.name
     }
 
+    #[instrument(skip_all, fields(forge = self.name()), err)]
     async fn fetch(&self) -> Result<Vec<WorkItem>> {
         let me = self.me().await?.to_string();
         let (issues, authored, assigned, reviewing) = tokio::try_join!(
@@ -314,6 +316,7 @@ impl Forge for GitHub {
         Ok(items)
     }
 
+    #[instrument(skip_all, fields(forge = self.name(), item = %item.reference, action = action.verb()), err)]
     async fn perform(&self, item: &WorkItem, action: &ForgeAction) -> Result<String> {
         use reqwest::Method;
         let repo = &item.remote.project;
@@ -359,6 +362,7 @@ impl Forge for GitHub {
 
     /// The conversation tab only: PRs are issues to this endpoint, so it covers both, but inline
     /// review comments live elsewhere (`/pulls/{n}/comments`) and aren't shown.
+    #[instrument(skip_all, fields(forge = self.name(), item = %item.reference), err)]
     async fn comments(&self, item: &WorkItem) -> Result<Vec<Comment>> {
         if item.remote.number == 0 {
             return Ok(vec![]);

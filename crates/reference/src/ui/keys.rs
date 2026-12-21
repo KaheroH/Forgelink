@@ -117,6 +117,10 @@ const HELP: &[(&[Action], &str)] = &[
         "plan: show the task's issue (Enter again opens it)",
     ),
     (&[Action::Right], "agenda: show the task's day"),
+    (
+        &[Action::ToggleFlow],
+        "flow view: components, logs, traces (Esc or q closes)",
+    ),
     (&[Action::Quit], "quit (^c too)"),
 ];
 
@@ -193,6 +197,7 @@ pub fn global(action: Action) -> Option<Command> {
         Action::BreakDown => Command::BreakDown,
         Action::Delete => Command::Delete,
         Action::AddLink => Command::AddLink,
+        Action::ToggleFlow => Command::ToggleFlow,
         _ => return None,
     })
 }

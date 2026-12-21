@@ -74,7 +74,7 @@ pub fn parse_export(json: &str) -> Result<Vec<Interval>> {
     raw.into_iter().map(RawInterval::parse).collect()
 }
 
-#[instrument(name = "timew", level = "debug", err)]
+#[instrument(name = "timew", level = "debug", fields(peer = "timew"), err)]
 async fn run(args: &[&str]) -> Result<String> {
     let started = Instant::now();
     let out = crate::trace::tag(&mut Command::new("timew"))

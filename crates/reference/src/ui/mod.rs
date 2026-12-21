@@ -117,6 +117,8 @@ pub enum Command {
     CloseView,
     GotoView(usize),
     CycleView(isize),
+    /// Open the full-screen flow view.
+    ToggleFlow,
 }
 
 /// Where a pane chosen in the picker goes.
@@ -136,6 +138,10 @@ struct Ui {
     /// Where panes were drawn last frame, for moving focus by direction.
     body: Rect,
     quit: bool,
+    /// The flow view, drawn full-screen instead of the panes while open. It keeps its state
+    /// (selection, filters) between openings.
+    flow: flowmap::FlowView,
+    flow_open: bool,
 }
 
 pub fn default_views() -> Vec<ViewSpec> {
@@ -198,7 +204,7 @@ pub fn default_views() -> Vec<ViewSpec> {
     ]
 }
 
-pub fn run(app: &mut App, specs: &[ViewSpec]) -> Result<()> {
+pub fn run(app: &mut App, specs: &[ViewSpec], flow: flowmap::Flow) -> Result<()> {
     let views = specs
         .iter()
         .map(View::from_spec)
@@ -211,6 +217,8 @@ pub fn run(app: &mut App, specs: &[ViewSpec]) -> Result<()> {
         count: None,
         body: Rect::default(),
         quit: false,
+        flow: flowmap::FlowView::new(flow),
+        flow_open: false,
     };
     let mut terminal = ratatui::init();
     term::enhance();
@@ -224,7 +232,13 @@ impl Ui {
     fn event_loop(&mut self, terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         while !self.quit {
             app.tick();
-            terminal.draw(|f| self.draw(f, &app.state))?;
+            terminal.draw(|f| {
+                if self.flow_open {
+                    self.flow.render(f, f.area());
+                } else {
+                    self.draw(f, &app.state);
+                }
+            })?;
             // The timeout doubles as the tick rate: background results and the running timer
             // show up within a quarter second even when no key is pressed.
             if !event::poll(Duration::from_millis(250))? {
@@ -233,6 +247,10 @@ impl Ui {
             if let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
             {
+                if self.flow_open {
+                    self.flow_key(key);
+                    continue;
+                }
                 // Here rather than in `execute`, which calls itself for some commands and
                 // would otherwise nest one action inside another.
                 let Some(cmd) = self.on_key(key, &mut app.state) else {
@@ -303,6 +321,30 @@ impl Ui {
             plan_editor::Outcome::Apply(changes) => app.apply_breakdown(parent, changes),
         }
         Ok(())
+    }
+
+    /// A key while the flow view is open. The view gets it first; Esc and `q` it leaves alone
+    /// close the view, and `^c` still quits.
+    fn flow_key(&mut self, key: KeyEvent) {
+        let id = trace::new_id();
+        let _trace = trace::enter(&id);
+        let _span = info_span!("command", trace_id = %id, command = "flow_key").entered();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('c') {
+            debug!("quitting from the flow view because of ^c");
+            self.quit = true;
+            return;
+        }
+        if self.flow.handle_key(key) {
+            return;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                debug!(key = ?key.code, "closing the flow view: the view had nothing to back out of");
+                self.flow_open = false;
+            }
+            other => debug!(key = ?other, "flow view ignored the key"),
+        }
     }
 
     fn view(&mut self) -> &mut View {
@@ -394,6 +436,10 @@ impl Ui {
     ) -> Result<()> {
         match cmd {
             Command::Quit => self.quit = true,
+            Command::ToggleFlow => {
+                debug!("opening the flow view");
+                self.flow_open = true;
+            }
             Command::Redraw => {}
             Command::Refresh => {
                 app.refresh();

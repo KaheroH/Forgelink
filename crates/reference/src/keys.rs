@@ -78,6 +78,8 @@ pub enum Action {
     Delete,
     /// Save a link (documentation, say) on the selected task, as an annotation.
     AddLink,
+    /// Open or close the flow view: forgelink's own components, their logs and traces.
+    ToggleFlow,
 }
 
 impl Action {
@@ -152,6 +154,7 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::BreakDown, &["b"]),
     (Action::Delete, &["D"]),
     (Action::AddLink, &["L"]),
+    (Action::ToggleFlow, &["F"]),
 ];
 
 /// One key, as the keymap compares them: Shift is folded into the character (`H`, not S-h),

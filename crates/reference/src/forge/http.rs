@@ -50,7 +50,7 @@ impl TokenSource {
     }
 
     /// Never logs the command or its output: either could hold the secret.
-    #[instrument(level = "debug", skip(self), err)]
+    #[instrument(level = "debug", skip(self), fields(peer = "token_cmd"), err)]
     async fn fetch(&self) -> Result<String> {
         let out = crate::trace::tag(&mut Command::new("sh"))
             .arg("-c")
@@ -86,6 +86,8 @@ pub struct Api {
     headers: &'static [(&'static str, &'static str)],
     client: reqwest::Client,
     token: TokenSource,
+    /// Which external system this talks to, as the `peer` field on its request spans.
+    peer: &'static str,
 }
 
 impl Api {
@@ -93,18 +95,20 @@ impl Api {
         base: String,
         token_cmd: &str,
         headers: &'static [(&'static str, &'static str)],
+        peer: &'static str,
     ) -> Result<Api> {
         Ok(Api {
             base,
             headers,
             client: client()?,
             token: TokenSource::new(token_cmd),
+            peer,
         })
     }
 
     /// Send with the current token as `Bearer`. On 401, fetch a fresh token and try once more,
     /// which is what keeps an expiring OAuth token working.
-    #[instrument(level = "debug", skip(self, body), fields(%method), err)]
+    #[instrument(level = "debug", skip(self, body), fields(%method, peer = self.peer), err)]
     pub async fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Response> {
         let url = format!("{}{path}", self.base);
         let build = |token: &str| {

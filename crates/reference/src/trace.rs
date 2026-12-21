@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
 /// forgelink's own events at `debug`, so every `task`, `timew` and HTTP call is in the log, and
 /// libraries at `info`: reqwest and hyper at `debug` log connection-pool chatter on every request.
@@ -36,8 +36,48 @@ pub fn log_path() -> PathBuf {
     crate::store::dir().join("forgelink.log")
 }
 
-/// Start logging to `path`. Keep the guard alive for as long as logs should be flushed.
-pub fn init(path: &Path) -> Result<WorkerGuard> {
+/// The flow view's layout: forgelink's modules as nodes, in the order data moves through them.
+/// Targets are the binary crate's (`forgelink::…`). The externals column is declared so the
+/// systems keep a fixed order; spans name them with a `peer` field.
+pub fn topology() -> flowmap::Topology {
+    let c = |m: &str| format!("{}::{m}", env!("CARGO_CRATE_NAME"));
+    let p = |ms: &[&str]| ms.iter().map(|m| c(m)).collect::<Vec<_>>();
+    let node = |t: flowmap::Topology, id: &str, label: &str, ms: &[&str]| {
+        let owned = p(ms);
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        t.node(id, label, &refs)
+    };
+    let t = flowmap::Topology::new("forgelink").column("Input");
+    let t = node(t, "ui", "UI", &["ui", "keys"]);
+    let t = node(t, "app", "App", &["app"]);
+    // The crate root (main.rs) and anything not claimed below.
+    let t = t.node("core", "Startup", &[env!("CARGO_CRATE_NAME")]);
+    let t = t.column("Planning");
+    let t = node(t, "planning", "Planning", &["app::planning", "plan"]);
+    let t = node(t, "review", "Review", &["review"]);
+    let t = node(t, "next_steps", "Next steps", &["next_steps", "sort"]);
+    let t = t.column("Sources");
+    let t = node(t, "forge.github", "GitHub client", &["forge::github"]);
+    let t = node(t, "forge.gitlab", "GitLab client", &["forge::gitlab"]);
+    let t = node(t, "forge.task", "Task source", &["forge::taskwarrior", "forge"]);
+    let t = node(t, "http", "HTTP", &["forge::http"]);
+    let t = node(t, "tracker", "Tracker", &["tracker"]);
+    let t = node(t, "store", "Store", &["store", "config"]);
+    t.column("External")
+        .node("github", "GitHub", &[])
+        .node("gitlab", "GitLab", &[])
+        .node("token_cmd", "token_cmd", &[])
+        .node("task", "task", &[])
+        .node("timew", "timew", &[])
+}
+
+fn filter() -> EnvFilter {
+    EnvFilter::try_from_env("FORGELINK_LOG").unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER))
+}
+
+/// Start logging to `path`, and feed the flow view. Keep the guard alive for as long as logs
+/// should be flushed. Both layers take the same `FORGELINK_LOG` filter.
+pub fn init(path: &Path) -> Result<(WorkerGuard, flowmap::Flow)> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let file = std::fs::OpenOptions::new()
@@ -46,12 +86,15 @@ pub fn init(path: &Path) -> Result<WorkerGuard> {
         .open(path)
         .with_context(|| format!("opening {}", path.display()))?;
     let (writer, guard) = tracing_appender::non_blocking(file);
-    let filter =
-        EnvFilter::try_from_env("FORGELINK_LOG").unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(writer)
-        .with_ansi(false)
+    let (flow_layer, flow) = flowmap::layer(&topology());
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(writer)
+                .with_ansi(false)
+                .with_filter(filter()),
+        )
+        .with(flow_layer.with_filter(filter()))
         .init();
 
     // A panic inside the TUI is otherwise only a message on a terminal that is being torn down.
@@ -64,7 +107,7 @@ pub fn init(path: &Path) -> Result<WorkerGuard> {
         );
         previous(panic);
     }));
-    Ok(guard)
+    Ok((guard, flow))
 }
 
 /// A short random ID; eight hex digits are plenty to tell one session's actions apart.
@@ -109,4 +152,62 @@ pub fn tag(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
         cmd.env(ENV, id);
     }
     cmd
+}
+
+#[cfg(test)]
+mod flow_tests {
+    use ratatui::{Terminal, backend::TestBackend};
+    use tracing_subscriber::prelude::*;
+
+    /// One refresh as forgelink's spans shape it, with explicit targets standing in for the
+    /// real modules: a key in the UI, a GitHub fetch, its HTTP request and token lookup, and a
+    /// Taskwarrior call. Renders the flow view and opens the failed request's trace.
+    #[test]
+    fn flow_view_renders_forgelink_topology() {
+        let (layer, flow) = flowmap::layer(&super::topology());
+        let sub = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(sub, || {
+            let cmd = tracing::info_span!(target: "forgelink::ui", "command", trace_id = "7f3a9c01", command = "Refresh");
+            let _c = cmd.enter();
+            tracing::debug!(target: "forgelink::ui", key = "r", "executing");
+            {
+                let fetch = tracing::info_span!(target: "forgelink::forge::github", "fetch", forge = "github.com");
+                let _f = fetch.enter();
+                {
+                    let tok = tracing::debug_span!(target: "forgelink::forge::http", "fetch", peer = "token_cmd");
+                    let _t = tok.enter();
+                    tracing::debug!(target: "forgelink::forge::http", "token_cmd produced a token");
+                }
+                let send = tracing::debug_span!(target: "forgelink::forge::http", "send", method = "GET", peer = "github");
+                let _s = send.enter();
+                tracing::info!(target: "forgelink::forge::http", "retrying with a fresh token because the forge answered 401");
+                tracing::error!(target: "forgelink::forge::http", status = 502, "Bad Gateway");
+            }
+            let task = tracing::debug_span!(target: "forgelink::tracker::taskwarrior", "task", peer = "task");
+            let _t = task.enter();
+            tracing::debug!(target: "forgelink::tracker::taskwarrior", status = 0, ms = 41, "task finished");
+        });
+
+        let mut view = flowmap::FlowView::new(flow);
+        let mut term = Terminal::new(TestBackend::new(150, 42)).unwrap();
+        // From UI (Input, row 0): i → Planning, i → Sources (GitHub client), n×3 → HTTP.
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+        for k in ['i', 'i', 'n', 'n', 'n'] {
+            assert!(view.handle_key(KeyEvent::from(KeyCode::Char(k))));
+        }
+        view.handle_key(KeyEvent::from(KeyCode::Enter));
+        term.draw(|f| view.render(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        let mut s = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                s.push_str(buf[(x, y)].symbol());
+            }
+            s.push('\n');
+        }
+        println!("{s}");
+        for want in ["UI", "GitHub client", "HTTP", "GitHub", "token_cmd", "Trace 7f3a9c01", "Bad Gateway"] {
+            assert!(s.contains(want), "missing {want}");
+        }
+    }
 }

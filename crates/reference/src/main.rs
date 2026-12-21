@@ -75,9 +75,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let _log = trace::init(&trace::log_path())?;
+    let (_log, flow) = trace::init(&trace::log_path())?;
     info!(version = env!("CARGO_PKG_VERSION"), config = %path.display(), "forgelink starting");
-    let result = run(cli.command, &path);
+    let result = run(cli.command, &path, flow);
     match &result {
         Ok(()) => info!("forgelink exiting"),
         Err(e) => error!(error = %format!("{e:#}"), "forgelink exiting with an error"),
@@ -85,7 +85,7 @@ fn main() -> Result<()> {
     result
 }
 
-fn run(command: Option<Cmd>, path: &Path) -> Result<()> {
+fn run(command: Option<Cmd>, path: &Path, flow: flowmap::Flow) -> Result<()> {
     let cfg = config::load(path)?;
     let runtime = tokio::runtime::Runtime::new()?;
     // Startup is an action of its own: the first fetches log under its trace ID.
@@ -103,7 +103,7 @@ fn run(command: Option<Cmd>, path: &Path) -> Result<()> {
         cfg.views.clone()
     };
     drop((span, startup));
-    ui::run(&mut app, &views)
+    ui::run(&mut app, &views, flow)
 }
 
 async fn list(cfg: &config::Config) -> Result<()> {
