@@ -16,7 +16,7 @@ async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
-flowmap = { git = "https://github.com/KaheroH/flowmap", rev = "2e33cf8708a32e5909119d4e5b6bc01d23cf24f8" }
+flowmap = { git = "https://github.com/KaheroH/flowmap", rev = "7cbb6a8fd1027ea96f7156c6a2237f2681528cf2" }
 futures = "0.3"
 notify = "9"
 ratatui = "0.30"
