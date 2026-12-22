@@ -28,6 +28,10 @@ time = "auto"
 [ui]
 # Column headers on table panes (items, epics). _ toggles them per pane.
 headers = true
+# What's behind the text:
+#   "carnation" – Carnation's background and foreground, as arrtui and spyglass draw
+#   "terminal"  – the terminal's own default colours
+background = "carnation"
 # Starting sort. < and > cycle through the keys, = reverses the current one.
 #   items: priority, urgency, due, updated, project
 #   epics: yours, priority, due, progress, updated
@@ -233,6 +237,8 @@ pub struct UiConfig {
     pub headers: bool,
     #[serde(default)]
     pub sort: SortDefaults,
+    #[serde(default)]
+    pub background: Background,
 }
 
 impl Default for UiConfig {
@@ -240,8 +246,20 @@ impl Default for UiConfig {
         UiConfig {
             headers: true,
             sort: SortDefaults::default(),
+            background: Background::default(),
         }
     }
+}
+
+/// What fills cells nothing else coloured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    /// Carnation's background and foreground (`flowmap::palette::BG`/`FG`).
+    #[default]
+    Carnation,
+    /// The terminal's own default colours.
+    Terminal,
 }
 
 #[derive(Debug, Deserialize)]

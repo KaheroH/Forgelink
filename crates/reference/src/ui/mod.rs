@@ -32,7 +32,7 @@ use ratatui::{
 use tracing::{debug, error, info_span};
 
 use crate::app::{App, AppState, DayMove};
-use crate::config::ViewSpec;
+use crate::config::{Background, ViewSpec};
 use crate::forge::ForgeAction;
 use crate::keys::Action;
 use crate::plan::editor as plan_editor;
@@ -142,6 +142,7 @@ struct Ui {
     /// (selection, filters) between openings.
     flow: flowmap::FlowView,
     flow_open: bool,
+    background: Background,
 }
 
 pub fn default_views() -> Vec<ViewSpec> {
@@ -204,7 +205,12 @@ pub fn default_views() -> Vec<ViewSpec> {
     ]
 }
 
-pub fn run(app: &mut App, specs: &[ViewSpec], flow: flowmap::Flow) -> Result<()> {
+pub fn run(
+    app: &mut App,
+    specs: &[ViewSpec],
+    flow: flowmap::Flow,
+    background: Background,
+) -> Result<()> {
     let views = specs
         .iter()
         .map(View::from_spec)
@@ -219,7 +225,9 @@ pub fn run(app: &mut App, specs: &[ViewSpec], flow: flowmap::Flow) -> Result<()>
         quit: false,
         flow: flowmap::FlowView::new(flow),
         flow_open: false,
+        background,
     };
+    tracing::info!(?background, "background chosen from [ui] background");
     let mut terminal = ratatui::init();
     term::enhance();
     let result = ui.event_loop(&mut terminal, app);
@@ -237,6 +245,9 @@ impl Ui {
                     self.flow.render(f, f.area());
                 } else {
                     self.draw(f, &app.state);
+                }
+                if self.background == Background::Carnation {
+                    theme::paint_background(f.buffer_mut());
                 }
             })?;
             // The timeout doubles as the tick rate: background results and the running timer

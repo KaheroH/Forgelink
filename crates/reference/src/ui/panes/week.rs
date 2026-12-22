@@ -54,9 +54,7 @@ impl Pane for Week {
         for (day, rect) in week.iter().zip(columns.iter()) {
             let mut name = Style::new();
             if day.date == today {
-                name = name
-                    .fg(ratatui::style::Color::Cyan)
-                    .add_modifier(Modifier::BOLD);
+                name = name.patch(theme::TODAY);
             }
             if day.date == state.plan_day {
                 name = name.add_modifier(Modifier::REVERSED);
