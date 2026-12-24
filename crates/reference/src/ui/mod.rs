@@ -246,7 +246,7 @@ impl Ui {
                 } else {
                     self.draw(f, &app.state);
                 }
-                if self.background == Background::Carnation {
+                if self.background == Background::Theme {
                     theme::paint_background(f.buffer_mut());
                 }
             })?;
@@ -630,7 +630,7 @@ impl Ui {
         frame.render_widget(
             Tabs::new(titles)
                 .select(self.current)
-                .highlight_style(theme::KEY)
+                .highlight_style(theme::key())
                 .divider("│"),
             header,
         );
@@ -646,7 +646,7 @@ impl Ui {
                 .unwrap_or_default()
         };
         frame.render_widget(
-            Line::styled(freshness, theme::DIM).alignment(Alignment::Right),
+            Line::styled(freshness, theme::dim()).alignment(Alignment::Right),
             header,
         );
 
@@ -657,7 +657,7 @@ impl Ui {
             let pane = view.panes.get_mut(&id).expect("layout and panes agree");
             let block = Block::bordered()
                 .title(format!(" {} ", pane.title(state)))
-                .border_style(if focused { theme::FOCUS } else { theme::DIM });
+                .border_style(if focused { theme::focus() } else { theme::dim() });
             let inner = block.inner(rect);
             frame.render_widget(block, rect);
             pane.render(frame, inner, state);
@@ -673,28 +673,28 @@ impl Ui {
         let mut spans = match &state.tracking.running {
             Some(i) => vec![Span::styled(
                 format!(" ⏱ {} {} ", i.title(), hm(i.duration())),
-                theme::TRACKING,
+                theme::tracking(),
             )],
-            None => vec![Span::styled(" not tracking ", theme::DIM)],
+            None => vec![Span::styled(" not tracking ", theme::dim())],
         };
-        spans.push(Span::styled("│ ", theme::DIM));
+        spans.push(Span::styled("│ ", theme::dim()));
         if let Some(n) = self.count {
-            spans.push(Span::styled(format!("{n}…  "), theme::KEY));
+            spans.push(Span::styled(format!("{n}…  "), theme::key()));
         }
         if self.ctrl_w {
             spans.push(Span::styled(
                 "^w: v split │ s stack │ c close │ n new view │ x close view │ w next",
-                theme::KEY,
+                theme::key(),
             ));
         } else if let Some(m) = &state.message {
             spans.push(Span::styled(
                 m.text.clone(),
-                if m.error { theme::BAD } else { theme::GOOD },
+                if m.error { theme::bad() } else { theme::good() },
             ));
         } else {
             for (keys, what) in keys::footer_entries(&state.keys, self.view().focused().hints()) {
-                spans.push(Span::styled(keys, theme::KEY));
-                spans.push(Span::styled(format!(" {what}  "), theme::DIM));
+                spans.push(Span::styled(keys, theme::key()));
+                spans.push(Span::styled(format!(" {what}  "), theme::dim()));
             }
         }
         frame.render_widget(Line::from(spans), area);

@@ -29,9 +29,10 @@ time = "auto"
 # Column headers on table panes (items, epics). _ toggles them per pane.
 headers = true
 # What's behind the text:
-#   "carnation" – Carnation's background and foreground, as arrtui and spyglass draw
+#   "theme"     – the active theme's background and foreground (~/.config/theme/palette.toml,
+#                 Carnation if it's missing); "carnation" is accepted as an old name for this
 #   "terminal"  – the terminal's own default colours
-background = "carnation"
+background = "theme"
 # Starting sort. < and > cycle through the keys, = reverses the current one.
 #   items: priority, urgency, due, updated, project
 #   epics: yours, priority, due, progress, updated
@@ -255,9 +256,11 @@ impl Default for UiConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Background {
-    /// Carnation's background and foreground (`flowmap::palette::BG`/`FG`).
+    /// The active theme's background and foreground (`palette::tui::bg`/`fg`). `carnation`, the
+    /// old name from before themes were switchable, still parses.
     #[default]
-    Carnation,
+    #[serde(alias = "carnation")]
+    Theme,
     /// The terminal's own default colours.
     Terminal,
 }

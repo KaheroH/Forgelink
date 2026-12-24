@@ -178,7 +178,7 @@ pub fn dim_if(line: Line<'static>, dim: bool) -> Line<'static> {
     Line::from(
         line.spans
             .into_iter()
-            .map(|span| span.style(theme::DIM))
+            .map(|span| span.style(theme::dim()))
             .collect::<Vec<_>>(),
     )
 }
@@ -191,12 +191,12 @@ fn marker(row: &Row, state: &AppState) -> Span<'static> {
         .as_deref()
         .is_some_and(|key| state.tracked.as_deref() == Some(key));
     if state.grabbed.iter().any(|k| k == row.item.key()) {
-        Span::styled("◆ ", theme::ACCENT)
+        Span::styled("◆ ", theme::accent())
     } else if state.is_tracking(&row.item) {
-        Span::styled("⏱ ", theme::TRACKING)
+        Span::styled("⏱ ", theme::tracking())
     } else if parent_tracked {
         // Tracking the issue itself, from the Work view: its chunks are what it's made of.
-        Span::styled("⏱ ", theme::DIM)
+        Span::styled("⏱ ", theme::dim())
     } else {
         Span::raw("  ")
     }
@@ -207,7 +207,7 @@ fn elapsed(row: &Row, state: &AppState) -> Option<Span<'static>> {
     let running = state.tracking.running.as_ref()?;
     state
         .is_tracking(&row.item)
-        .then(|| Span::styled(format!("  ⏱ {}", hm(running.duration())), theme::TRACKING))
+        .then(|| Span::styled(format!("  ⏱ {}", hm(running.duration())), theme::tracking()))
 }
 
 /// A task to do: its parent's reference, its own text, the estimate, and the deadline if it
@@ -219,7 +219,7 @@ pub fn entry_line(e: &Entry, state: &AppState) -> Line<'static> {
         Some(parent) => {
             spans.push(Span::styled(
                 format!("{} ", parent.item.reference),
-                theme::DIM,
+                theme::dim(),
             ));
             chunk_text(&parent.item.reference, &item.title)
         }
@@ -227,12 +227,12 @@ pub fn entry_line(e: &Entry, state: &AppState) -> Line<'static> {
     };
     let tracking = state.is_tracking(item);
     spans.push(match tracking {
-        true => Span::styled(text.to_string(), theme::TRACKING),
+        true => Span::styled(text.to_string(), theme::tracking()),
         false => Span::raw(text.to_string()),
     });
     spans.push(Span::styled(
         format!(" ~{}", format_estimate(e.estimate)),
-        theme::DIM,
+        theme::dim(),
     ));
     spans.extend(elapsed(e.row, state));
     // A deadline on the very day the task is planned says nothing new – with nothing
@@ -242,7 +242,7 @@ pub fn entry_line(e: &Entry, state: &AppState) -> Line<'static> {
         .filter(|d| e.late() || Some(*d) != item.do_date())
     {
         let badge = if e.late() {
-            Span::styled(format!("  late: due {}", short_day(deadline)), theme::BAD)
+            Span::styled(format!("  late: due {}", short_day(deadline)), theme::bad())
         } else {
             Span::styled(
                 format!("  due {}", short_day(deadline)),
@@ -267,7 +267,7 @@ pub fn done_line(e: &Entry) -> Line<'static> {
     };
     Line::styled(
         format!("✓ {text} ~{}", format_estimate(e.estimate)),
-        theme::DIM,
+        theme::dim(),
     )
 }
 
@@ -275,12 +275,12 @@ pub fn done_line(e: &Entry) -> Line<'static> {
 pub fn deadline_line(row: &Row, state: &AppState) -> Line<'static> {
     let line = Line::from(vec![
         marker(row, state),
-        Span::styled("⚑ due ", theme::WARN),
-        Span::styled(format!("{} ", row.item.reference), theme::DIM),
+        Span::styled("⚑ due ", theme::warn()),
+        Span::styled(format!("{} ", row.item.reference), theme::dim()),
         Span::raw(row.item.title.clone()),
     ])
     .patch_style(if state.is_tracking(&row.item) {
-        theme::TRACKING
+        theme::tracking()
     } else {
         Style::new()
     });
@@ -332,9 +332,9 @@ mod tests {
 
     #[test]
     fn dimming_replaces_every_colour() {
-        let line = Line::from(vec![Span::raw("a"), Span::styled("late", theme::BAD)]);
+        let line = Line::from(vec![Span::raw("a"), Span::styled("late", theme::bad())]);
         let dimmed = dim_if(line.clone(), true);
-        assert!(dimmed.spans.iter().all(|s| s.style == theme::DIM));
+        assert!(dimmed.spans.iter().all(|s| s.style == theme::dim()));
         assert_eq!(dim_if(line.clone(), false), line);
     }
 }

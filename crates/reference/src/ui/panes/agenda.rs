@@ -25,9 +25,9 @@ fn listing(state: &AppState) -> (Listing, Vec<NaiveDate>) {
         }
         let summary = plan.summary(day.date);
         let style = match () {
-            _ if summary.over => theme::BAD,
-            _ if is_weekend(day.date) => theme::WARN,
-            _ => theme::ACCENT,
+            _ if summary.over => theme::bad(),
+            _ if is_weekend(day.date) => theme::warn(),
+            _ => theme::accent(),
         };
         if !out.lines.is_empty() {
             out.push(Line::default());
@@ -51,7 +51,7 @@ fn listing(state: &AppState) -> (Listing, Vec<NaiveDate>) {
         }
     }
     if out.lines.is_empty() {
-        out.push(Line::styled("Nothing planned after today", theme::DIM));
+        out.push(Line::styled("Nothing planned after today", theme::dim()));
     }
     (out, days)
 }

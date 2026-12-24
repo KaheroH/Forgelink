@@ -29,20 +29,20 @@ impl Pane for Forges {
         if state.forges.is_empty() {
             lines.push(Line::styled(
                 "No [[forge]] blocks in the config",
-                theme::WARN,
+                theme::warn(),
             ));
         }
         self.cursor = self.cursor.min(state.forges.len().saturating_sub(1));
         for (i, f) in state.forges.iter().enumerate() {
             let hidden = state.forge_hidden(&f.name);
             let status = if hidden {
-                Span::styled("hidden", theme::DIM)
+                Span::styled("hidden", theme::dim())
             } else if f.loading {
-                Span::styled("loading…", theme::DIM)
+                Span::styled("loading…", theme::dim())
             } else if f.error.is_some() {
-                Span::styled("error", theme::BAD)
+                Span::styled("error", theme::bad())
             } else {
-                Span::styled("ok", theme::GOOD)
+                Span::styled("ok", theme::good())
             };
             let when = f
                 .fetched_at
@@ -50,7 +50,7 @@ impl Pane for Forges {
                 .unwrap_or_default();
             let name_style = match (i == self.cursor, hidden) {
                 (true, _) => Style::new().add_modifier(Modifier::REVERSED),
-                (false, true) => theme::DIM,
+                (false, true) => theme::dim(),
                 (false, false) => Style::new(),
             };
             lines.push(Line::from(vec![
@@ -62,11 +62,11 @@ impl Pane for Forges {
                         " · {} items{when}",
                         f.items.iter().filter(|i| !i.is_done()).count()
                     ),
-                    theme::DIM,
+                    theme::dim(),
                 ),
             ]));
             if let Some(e) = &f.error {
-                lines.push(Line::styled(format!("  {e}"), theme::BAD));
+                lines.push(Line::styled(format!("  {e}"), theme::bad()));
             }
         }
         let mode = match state.time_mode {
@@ -76,7 +76,7 @@ impl Pane for Forges {
         };
         lines.push(Line::default());
         lines.push(Line::from(vec![
-            Span::styled("time via  ", theme::DIM),
+            Span::styled("time via  ", theme::dim()),
             Span::raw(mode),
         ]));
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);

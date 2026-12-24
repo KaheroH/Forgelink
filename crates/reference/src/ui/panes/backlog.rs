@@ -22,22 +22,22 @@ fn listing(state: &AppState) -> Listing {
     let mut out = Listing::default();
     for b in &plan.backlog {
         let (tag, style) = match b.why {
-            Waiting::Unscheduled => ("unscheduled", theme::DIM),
-            Waiting::BreakDown => ("break down ", theme::WARN),
-            Waiting::Review => ("review     ", theme::ACCENT),
+            Waiting::Unscheduled => ("unscheduled", theme::dim()),
+            Waiting::BreakDown => ("break down ", theme::warn()),
+            Waiting::Review => ("review     ", theme::accent()),
         };
         let item = &b.row.item;
         let held = state.grabbed.iter().any(|k| k == item.key());
         let mut spans = vec![
-            Span::styled(if held { "◆ " } else { "  " }, theme::ACCENT),
+            Span::styled(if held { "◆ " } else { "  " }, theme::accent()),
             Span::styled(format!("{tag} "), style),
             Span::styled(item.kind.badge(), theme::kind(item.kind)),
-            Span::styled(format!(" {} ", item.reference), theme::DIM),
+            Span::styled(format!(" {} ", item.reference), theme::dim()),
             Span::raw(item.title.clone()),
         ];
         if let Some(deadline) = b.deadline {
             let style = if b.urgent {
-                theme::BAD
+                theme::bad()
             } else {
                 theme::due(deadline)
             };
@@ -49,7 +49,7 @@ fn listing(state: &AppState) -> Listing {
         out.pick(dim_if(Line::from(spans), hidden(b.row, state)), item.key());
     }
     if out.lines.is_empty() {
-        out.push(Line::styled("Everything is planned", theme::DIM));
+        out.push(Line::styled("Everything is planned", theme::dim()));
     }
     out
 }

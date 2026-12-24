@@ -166,7 +166,7 @@ const TABLE_HINTS: [Hint; 2] = [
 /// A header row, with the arrow on the column the sort is keyed on. Columns pass the sort key
 /// they show, if any.
 fn header<K: SortKey>(columns: &[(&'static str, Option<K>)], sort: Sort<K>) -> Row<'static> {
-    let style = theme::DIM.add_modifier(Modifier::BOLD);
+    let style = theme::dim().add_modifier(Modifier::BOLD);
     Row::new(columns.iter().map(|(name, key)| {
         let text = match key {
             Some(k) if *k == sort.key => {

@@ -24,12 +24,12 @@ fn listing(state: &AppState) -> Listing {
     if carried {
         out.push(heading(
             format!("Carried over ({})", plan.carried_over.len()),
-            theme::WARN,
+            theme::warn(),
         ));
         for e in &plan.carried_over {
             out.pick(entry_line(e, state), e.row.item.key());
         }
-        out.push(heading("Planned", theme::DIM));
+        out.push(heading("Planned", theme::dim()));
     }
     let entries = day.map_or(&[][..], |d| &d.entries);
     for e in entries {
@@ -45,12 +45,12 @@ fn listing(state: &AppState) -> Listing {
                 key(state, Action::BreakDown)
             )
         };
-        out.push(Line::styled(hint, theme::DIM));
+        out.push(Line::styled(hint, theme::dim()));
     }
 
     if let Some(day) = day.filter(|d| !d.deadlines.is_empty()) {
         out.push(Line::default());
-        out.push(heading("Due", theme::WARN));
+        out.push(heading("Due", theme::warn()));
         for row in &day.deadlines {
             out.pick(deadline_line(row, state), row.item.key());
         }
@@ -58,7 +58,7 @@ fn listing(state: &AppState) -> Listing {
     let done = plan.done(date);
     if !done.is_empty() {
         out.push(Line::default());
-        out.push(heading(format!("Done ({})", done.len()), theme::DIM));
+        out.push(heading(format!("Done ({})", done.len()), theme::dim()));
         for e in done {
             out.push(done_line(e));
         }

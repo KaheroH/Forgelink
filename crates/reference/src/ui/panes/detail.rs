@@ -23,7 +23,7 @@ pub struct Detail {
 
 fn field<'a>(name: &'a str, value: impl Into<Span<'a>>) -> Line<'a> {
     Line::from(vec![
-        Span::styled(format!("{name:<10}"), theme::DIM),
+        Span::styled(format!("{name:<10}"), theme::dim()),
         value.into(),
     ])
 }
@@ -33,8 +33,8 @@ const BODY_LINES: usize = 6;
 
 fn comment_lines(c: &Comment) -> Vec<Line<'static>> {
     let mut lines = vec![Line::from(vec![
-        Span::styled(c.author.clone(), theme::ACCENT),
-        Span::styled(format!(" · {}", ago(c.created_at)), theme::DIM),
+        Span::styled(c.author.clone(), theme::accent()),
+        Span::styled(format!(" · {}", ago(c.created_at)), theme::dim()),
     ])];
     let body: Vec<&str> = c
         .body
@@ -48,7 +48,7 @@ fn comment_lines(c: &Comment) -> Vec<Line<'static>> {
     if body.len() > BODY_LINES {
         lines.push(Line::styled(
             format!("  … {} more lines", body.len() - BODY_LINES),
-            theme::DIM,
+            theme::dim(),
         ));
     }
     lines
@@ -75,12 +75,12 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
         )),
         Some((url, None)) => lines.push(field(
             "chunk of",
-            Span::styled(format!("{url} (not on your list)"), theme::DIM),
+            Span::styled(format!("{url} (not on your list)"), theme::dim()),
         )),
         None => {}
     }
     if let Some(done) = item.planning.completed {
-        lines.push(field("finished", Span::styled(day(done), theme::GOOD)));
+        lines.push(field("finished", Span::styled(day(done), theme::good())));
     } else if let Some(scheduled) = item.planning.scheduled {
         lines.push(field("do on", day(scheduled)));
     }
@@ -105,7 +105,7 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
                     1 => "planned the day after its deadline".to_string(),
                     n => format!("planned {n} days after its deadline"),
                 },
-                theme::BAD,
+                theme::bad(),
             ),
         ));
     }
@@ -124,11 +124,11 @@ pub(crate) fn link_lines(item: &WorkItem) -> Vec<Line<'static>> {
     ];
     for (i, link) in item.planning.links.iter().enumerate() {
         let mut spans = vec![
-            Span::styled(format!("  {} ", i + 1), theme::KEY),
+            Span::styled(format!("  {} ", i + 1), theme::key()),
             Span::raw(link.label().to_string()),
         ];
         if link.title.is_some() {
-            spans.push(Span::styled(format!("  {}", link.url), theme::DIM));
+            spans.push(Span::styled(format!("  {}", link.url), theme::dim()));
         }
         lines.push(Line::from(spans));
     }
@@ -167,22 +167,22 @@ pub(crate) fn chunk_lines(
             .estimate
             .map_or(String::new(), |e| format!(" ~{}", format_estimate(e)));
         let line = if c.is_done() {
-            Line::styled(format!("  ✓          {text}{estimate}"), theme::DIM)
+            Line::styled(format!("  ✓          {text}{estimate}"), theme::dim())
         } else {
             let when = c.do_date().map_or("unplanned".to_string(), day);
             let style = if c.do_date().is_some() {
                 Style::new()
             } else {
-                theme::WARN
+                theme::warn()
             };
             Line::from(vec![
                 Span::styled(format!("  {when:<11}"), style),
                 Span::raw(text),
-                Span::styled(estimate, theme::DIM),
+                Span::styled(estimate, theme::dim()),
             ])
         };
         let line = match this_one {
-            true => line.patch_style(theme::ACCENT),
+            true => line.patch_style(theme::accent()),
             false => line,
         };
         lines.push(line);
@@ -197,7 +197,7 @@ impl Pane for Detail {
 
     fn render(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {
         let Some(row) = state.selected_row() else {
-            frame.render_widget(Line::styled("Nothing selected", theme::DIM), area);
+            frame.render_widget(Line::styled("Nothing selected", theme::dim()), area);
             return;
         };
         if self.last.as_deref() != Some(row.item.key()) {
@@ -218,7 +218,7 @@ impl Pane for Detail {
                     item.reference, item.project, item.forge
                 )),
             ]),
-            Line::styled(item.url.clone(), theme::DIM),
+            Line::styled(item.url.clone(), theme::dim()),
             Line::default(),
             field("state", item.state.clone()),
         ];
@@ -243,7 +243,7 @@ impl Pane for Detail {
         }
         if let Some(start) = item.start_date {
             let style = if start > Local::now().date_naive() {
-                theme::WARN
+                theme::warn()
             } else {
                 Style::new()
             };
@@ -276,13 +276,13 @@ impl Pane for Detail {
                 lines.push(field("branch", mr.source_branch.clone()));
             }
             if mr.draft {
-                lines.push(field("draft", Span::styled("yes", theme::WARN)));
+                lines.push(field("draft", Span::styled("yes", theme::warn())));
             }
             if let Some(p) = &mr.pipeline {
                 let style = match p {
-                    PipelineState::Success => theme::GOOD,
-                    PipelineState::Failed => theme::BAD,
-                    _ => theme::WARN,
+                    PipelineState::Success => theme::good(),
+                    PipelineState::Failed => theme::bad(),
+                    _ => theme::warn(),
                 };
                 lines.push(field(
                     "pipeline",
@@ -290,11 +290,11 @@ impl Pane for Detail {
                 ));
             }
             let merge = match &mr.merge {
-                MergeState::Mergeable => Span::styled("mergeable", theme::GOOD),
-                MergeState::NeedsRebase => Span::styled("needs rebase", theme::WARN),
-                MergeState::Checking => Span::styled("checking", theme::DIM),
-                MergeState::Blocked(why) => Span::styled(why.replace('_', " "), theme::WARN),
-                MergeState::Unknown => Span::styled("unknown", theme::DIM),
+                MergeState::Mergeable => Span::styled("mergeable", theme::good()),
+                MergeState::NeedsRebase => Span::styled("needs rebase", theme::warn()),
+                MergeState::Checking => Span::styled("checking", theme::dim()),
+                MergeState::Blocked(why) => Span::styled(why.replace('_', " "), theme::warn()),
+                MergeState::Unknown => Span::styled("unknown", theme::dim()),
             };
             lines.push(field("merge", merge));
             let approvals = match (mr.approved_by.is_empty(), mr.approvals_left) {
@@ -307,15 +307,15 @@ impl Pane for Detail {
             };
             lines.push(field("approved", approvals));
             if mr.conflicts {
-                lines.push(field("conflicts", Span::styled("yes", theme::BAD)));
+                lines.push(field("conflicts", Span::styled("yes", theme::bad())));
             }
             if mr.unresolved_threads {
-                lines.push(field("threads", Span::styled("unresolved", theme::WARN)));
+                lines.push(field("threads", Span::styled("unresolved", theme::warn())));
             }
             if mr.changes_requested {
                 lines.push(field(
                     "review",
-                    Span::styled("changes requested", theme::BAD),
+                    Span::styled("changes requested", theme::bad()),
                 ));
             }
         }
@@ -336,13 +336,13 @@ impl Pane for Detail {
             lines.push(Line::from(vec![
                 Span::styled("→ ", theme::urgency(step.urgency)),
                 Span::raw(step.label.clone()),
-                Span::styled(key, theme::DIM),
+                Span::styled(key, theme::dim()),
             ]));
         }
 
         lines.push(Line::default());
         let mut time = vec![
-            Span::styled(format!("{:<10}", "time"), theme::DIM),
+            Span::styled(format!("{:<10}", "time"), theme::dim()),
             Span::raw(format!("{} today", hm(state.tracking.today_for(item)))),
         ];
         if let Some(running) = state
@@ -353,7 +353,7 @@ impl Pane for Detail {
         {
             time.push(Span::styled(
                 format!("  ⏱ running {}", hm(running.duration())),
-                theme::TRACKING,
+                theme::tracking(),
             ));
         }
         lines.push(Line::from(time));
@@ -362,7 +362,7 @@ impl Pane for Detail {
                 "reviewed",
                 Span::styled(
                     format!("hidden until {}", until.format("%a %d %b")),
-                    theme::DIM,
+                    theme::dim(),
                 ),
             ));
         }
@@ -373,10 +373,10 @@ impl Pane for Detail {
             Style::new().add_modifier(Modifier::BOLD),
         ));
         match state.comments.get(item.key()).map(|c| &c.result) {
-            None => lines.push(Line::styled("  loading…", theme::DIM)),
-            Some(Err(e)) => lines.push(Line::styled(format!("  {e}"), theme::BAD)),
+            None => lines.push(Line::styled("  loading…", theme::dim())),
+            Some(Err(e)) => lines.push(Line::styled(format!("  {e}"), theme::bad())),
             Some(Ok(comments)) if comments.is_empty() => {
-                lines.push(Line::styled("  none", theme::DIM))
+                lines.push(Line::styled("  none", theme::dim()))
             }
             Some(Ok(comments)) => {
                 // Newest at the bottom, like the web UI, so scroll down to catch up.

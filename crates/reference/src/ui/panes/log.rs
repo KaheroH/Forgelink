@@ -25,11 +25,11 @@ impl Pane for Log {
 
     fn render(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {
         let log = match &state.log {
-            None => return frame.render_widget(Line::styled("Loading…", theme::DIM), area),
+            None => return frame.render_widget(Line::styled("Loading…", theme::dim()), area),
             Some(Err(e)) => {
                 return frame.render_widget(
                     Paragraph::new(e.as_str())
-                        .style(theme::BAD)
+                        .style(theme::bad())
                         .wrap(Wrap { trim: false }),
                     area,
                 );
@@ -39,7 +39,7 @@ impl Pane for Log {
         let bold = Style::new().add_modifier(Modifier::BOLD);
         let mut lines = vec![Line::styled("Intervals", bold)];
         if log.intervals.is_empty() {
-            lines.push(Line::styled("  nothing tracked", theme::DIM));
+            lines.push(Line::styled("  nothing tracked", theme::dim()));
         }
         let mut totals: BTreeMap<&str, chrono::Duration> = BTreeMap::new();
         for i in &log.intervals {
@@ -48,15 +48,15 @@ impl Pane for Log {
                 .end
                 .map_or("now  ".to_string(), |e| e.format("%H:%M").to_string());
             let mut spans = vec![
-                Span::styled(format!("  {}–{end} ", i.start.format("%H:%M")), theme::DIM),
+                Span::styled(format!("  {}–{end} ", i.start.format("%H:%M")), theme::dim()),
                 Span::raw(format!("{:>5}  ", hm(i.duration()))),
                 Span::raw(i.title().to_string()),
             ];
             if let Some(note) = &i.annotation {
-                spans.push(Span::styled(format!("  “{note}”"), theme::ACCENT));
+                spans.push(Span::styled(format!("  “{note}”"), theme::accent()));
             }
             if i.end.is_none() {
-                spans.push(Span::styled("  ⏱", theme::TRACKING));
+                spans.push(Span::styled("  ⏱", theme::tracking()));
             }
             lines.push(Line::from(spans));
         }
@@ -77,13 +77,13 @@ impl Pane for Log {
         if log.notes.is_empty() {
             lines.push(Line::styled(
                 "  none – press a on an item to add one",
-                theme::DIM,
+                theme::dim(),
             ));
         }
         for n in &log.notes {
             lines.push(Line::from(vec![
-                Span::styled(format!("  {} ", n.at.format("%H:%M")), theme::DIM),
-                Span::styled(format!("{}: ", n.task), theme::DIM),
+                Span::styled(format!("  {} ", n.at.format("%H:%M")), theme::dim()),
+                Span::styled(format!("{}: ", n.task), theme::dim()),
                 Span::raw(n.text.clone()),
             ]));
         }

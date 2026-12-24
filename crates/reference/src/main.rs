@@ -76,6 +76,8 @@ fn main() -> Result<()> {
     }
 
     let (_log, flow) = trace::init(&trace::log_path())?;
+    // Live theme reload; palette logs why if it cannot watch, and the theme stays as loaded.
+    let _theme_watch = palette::watch().ok();
     info!(version = env!("CARGO_PKG_VERSION"), config = %path.display(), "forgelink starting");
     let result = run(cli.command, &path, flow);
     match &result {

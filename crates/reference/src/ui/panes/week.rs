@@ -26,12 +26,12 @@ fn bar(day: &DaySummary, capacity: chrono::Duration, width: usize) -> Line<'stat
     let open = cells(day.load).saturating_sub(done);
     let free = width - done - open;
     if day.over {
-        return Line::styled("█".repeat(width), theme::BAD);
+        return Line::styled("█".repeat(width), theme::bad());
     }
     Line::from(vec![
-        Span::styled("█".repeat(done), theme::GOOD),
-        Span::styled("▒".repeat(open), theme::ACCENT),
-        Span::styled("░".repeat(free), theme::DIM),
+        Span::styled("█".repeat(done), theme::good()),
+        Span::styled("▒".repeat(open), theme::accent()),
+        Span::styled("░".repeat(free), theme::dim()),
     ])
 }
 
@@ -54,7 +54,7 @@ impl Pane for Week {
         for (day, rect) in week.iter().zip(columns.iter()) {
             let mut name = Style::new();
             if day.date == today {
-                name = name.patch(theme::TODAY);
+                name = name.patch(theme::today());
             }
             if day.date == state.plan_day {
                 name = name.add_modifier(Modifier::REVERSED);
@@ -72,10 +72,10 @@ impl Pane for Week {
                 Line::styled(day.date.format("%a %d").to_string(), name),
                 Line::styled(
                     format!("{}/{}", load(day.load), load(plan.capacity)),
-                    if day.over { theme::BAD } else { Style::new() },
+                    if day.over { theme::bad() } else { Style::new() },
                 ),
                 bar(day, plan.capacity, width),
-                Line::styled(counts, theme::DIM),
+                Line::styled(counts, theme::dim()),
             ];
             frame.render_widget(Paragraph::new(lines), *rect);
         }
@@ -124,6 +124,6 @@ mod tests {
         assert_eq!(text(&bar(&summary(0, 0, false), six, 6)), "░░░░░░");
         let over = bar(&summary(8, 0, true), six, 6);
         assert_eq!(text(&over), "██████");
-        assert_eq!(over.style, theme::BAD);
+        assert_eq!(over.style, theme::bad());
     }
 }

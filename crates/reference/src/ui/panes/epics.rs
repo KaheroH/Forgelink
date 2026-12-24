@@ -30,12 +30,12 @@ const BAR: usize = 8;
 /// `▰▰▰▱▱▱▱▱ 3/8`
 fn progress(epic: &Epic) -> Span<'static> {
     match epic.progress {
-        None => Span::styled("?", theme::DIM),
-        Some((_, 0)) => Span::styled("no issues", theme::DIM),
+        None => Span::styled("?", theme::dim()),
+        Some((_, 0)) => Span::styled("no issues", theme::dim()),
         Some((closed, total)) => {
             let filled = closed * BAR / total;
             let style = if closed == total {
-                theme::GOOD
+                theme::good()
             } else {
                 Style::new()
             };
@@ -58,7 +58,7 @@ fn due(epic: &Epic) -> Span<'static> {
     let style = if epic.state == "open" {
         theme::due(date)
     } else {
-        theme::DIM
+        theme::dim()
     };
     Span::styled(date.format("%d %b %y").to_string(), style)
 }
@@ -99,7 +99,7 @@ impl Pane for Epics {
             .forges
             .iter()
             .filter_map(|f| f.epic_error.as_ref().map(|e| (f, e)))
-            .map(|(f, e)| Line::styled(format!("{}: {e}", f.name), theme::BAD))
+            .map(|(f, e)| Line::styled(format!("{}: {e}", f.name), theme::bad()))
             .collect();
         let sort = self.sort(state);
         let epics = state.epics(sort);
@@ -111,7 +111,7 @@ impl Pane for Epics {
                 } else {
                     "No epics: none of your issues are in one, and you opened none."
                 },
-                theme::DIM,
+                theme::dim(),
             ));
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
             return;
@@ -165,30 +165,30 @@ impl Pane for Epics {
         let rows = epics.iter().map(|row| {
             let e = row.epic;
             let marker = if state.epic_filter.as_deref() == Some(&e.url) {
-                Span::styled("▶", theme::FOCUS)
+                Span::styled("▶", theme::focus())
             } else {
                 Span::raw(" ")
             };
             let yours = match row.yours {
-                0 if e.authored => Span::styled("opened", theme::DIM),
+                0 if e.authored => Span::styled("opened", theme::dim()),
                 0 => Span::raw(""),
-                n => Span::styled(format!("{n} yours"), theme::ACCENT),
+                n => Span::styled(format!("{n} yours"), theme::accent()),
             };
             let title_style = if e.state == "open" {
                 Style::new()
             } else {
-                theme::DIM
+                theme::dim()
             };
             let mut cells = vec![
                 Cell::from(marker),
-                Cell::from(Span::styled(short(e), theme::DIM)),
+                Cell::from(Span::styled(short(e), theme::dim())),
                 Cell::from(Span::styled(e.title.clone(), title_style)),
             ];
             if show_priority {
                 let p = row.priority.as_ref();
                 cells.push(Cell::from(Span::styled(
                     p.map_or(String::new(), |p| p.label.clone()),
-                    p.map_or(theme::DIM, |p| theme::priority(p.rank)),
+                    p.map_or(theme::dim(), |p| theme::priority(p.rank)),
                 )));
             }
             cells.extend([
@@ -197,7 +197,7 @@ impl Pane for Epics {
                 Cell::from(yours),
             ]);
             if show_updated {
-                cells.push(Cell::from(Span::styled(ago(e.updated_at), theme::DIM)));
+                cells.push(Cell::from(Span::styled(ago(e.updated_at), theme::dim())));
             }
             TableRow::new(cells)
         });
@@ -227,18 +227,18 @@ impl Pane for Epics {
                 Line::default(),
                 Line::from(vec![
                     Span::raw(format!("{} ", epic.reference)),
-                    Span::styled(epic.url.clone(), theme::DIM),
+                    Span::styled(epic.url.clone(), theme::dim()),
                 ]),
                 Line::from(vec![
                     Span::styled(
                         format!("{} · {} · by {} · ", epic.forge, epic.state, epic.author),
-                        theme::DIM,
+                        theme::dim(),
                     ),
                     Span::raw(dates),
                 ]),
             ];
             if !epic.labels.is_empty() {
-                lines.push(Line::styled(epic.labels.join(", "), theme::DIM));
+                lines.push(Line::styled(epic.labels.join(", "), theme::dim()));
             }
             frame.render_widget(Paragraph::new(lines), info);
         }

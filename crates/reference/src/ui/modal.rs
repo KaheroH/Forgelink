@@ -165,7 +165,7 @@ impl Modal {
                 frame.render_widget(Clear, rect);
                 frame.render_widget(
                     Paragraph::new(format!("{buffer}▏"))
-                        .block(Block::bordered().title(title).border_style(theme::FOCUS)),
+                        .block(Block::bordered().title(title).border_style(theme::focus())),
                     rect,
                 );
             }
@@ -174,16 +174,16 @@ impl Modal {
                 frame.render_widget(Clear, rect);
                 let line = Line::from(vec![
                     Span::raw(format!("{prompt}  ")),
-                    Span::styled("y", theme::KEY),
+                    Span::styled("y", theme::key()),
                     Span::raw("es / "),
-                    Span::styled("n", theme::KEY),
+                    Span::styled("n", theme::key()),
                     Span::raw("o"),
                 ]);
                 frame.render_widget(
                     Paragraph::new(line).block(
                         Block::bordered()
                             .title(" Confirm ")
-                            .border_style(theme::WARN),
+                            .border_style(theme::warn()),
                     ),
                     rect,
                 );
@@ -205,7 +205,7 @@ impl Modal {
                         };
                         Line::from(vec![
                             Span::styled(format!("{:<8}", k.name), style),
-                            Span::styled(format!(" {}", k.about), theme::DIM),
+                            Span::styled(format!(" {}", k.about), theme::dim()),
                         ])
                     })
                     .collect();
@@ -213,7 +213,7 @@ impl Modal {
                 frame.render_widget(Clear, rect);
                 frame.render_widget(
                     Paragraph::new(lines)
-                        .block(Block::bordered().title(title).border_style(theme::FOCUS)),
+                        .block(Block::bordered().title(title).border_style(theme::focus())),
                     rect,
                 );
             }
@@ -223,7 +223,7 @@ impl Modal {
                 frame.render_widget(Clear, rect);
                 frame.render_widget(
                     Paragraph::new(lines)
-                        .block(Block::bordered().title(title).border_style(theme::FOCUS)),
+                        .block(Block::bordered().title(title).border_style(theme::focus())),
                     rect,
                 );
             }
@@ -232,7 +232,7 @@ impl Modal {
                     .into_iter()
                     .map(|(keys, what)| {
                         Line::from(vec![
-                            Span::styled(format!("{keys:<14}"), theme::KEY),
+                            Span::styled(format!("{keys:<14}"), theme::key()),
                             Span::raw(what),
                         ])
                     })
@@ -247,7 +247,7 @@ impl Modal {
                 let rect = centered(area, 45 * columns as u16, per_column as u16 + 2);
                 let block = Block::bordered()
                     .title(" Keys (any key closes) ")
-                    .border_style(theme::FOCUS);
+                    .border_style(theme::focus());
                 let inner = block.inner(rect);
                 frame.render_widget(Clear, rect);
                 frame.render_widget(block, rect);
@@ -301,7 +301,7 @@ fn opens(key: &KeyEvent, state: &AppState) -> bool {
 /// The popup's title and lines: the item, its chunks with `from` marked, and what Enter does.
 fn parent_lines(item: &str, from: &str, state: &AppState) -> (String, Vec<Line<'static>>) {
     let field = |name: &str, value: Span<'static>| {
-        Line::from(vec![Span::styled(format!("{name:<9}"), theme::DIM), value])
+        Line::from(vec![Span::styled(format!("{name:<9}"), theme::dim()), value])
     };
     let mut lines = vec![];
     let title = match state.rows.iter().find(|r| r.item.key() == item) {
@@ -309,7 +309,7 @@ fn parent_lines(item: &str, from: &str, state: &AppState) -> (String, Vec<Line<'
             let i = &row.item;
             lines.push(Line::from(vec![
                 Span::styled(i.kind.badge(), theme::kind(i.kind)),
-                Span::styled(format!(" {} ", i.reference), theme::DIM),
+                Span::styled(format!(" {} ", i.reference), theme::dim()),
                 Span::styled(i.title.clone(), Style::new().add_modifier(Modifier::BOLD)),
             ]));
             lines.push(Line::default());
@@ -335,7 +335,7 @@ fn parent_lines(item: &str, from: &str, state: &AppState) -> (String, Vec<Line<'
         None => {
             lines.push(Line::styled(
                 "Not on your list any more – closed, or assigned to someone else",
-                theme::WARN,
+                theme::warn(),
             ));
             " Parent ".to_string()
         }
@@ -350,24 +350,24 @@ fn parent_lines(item: &str, from: &str, state: &AppState) -> (String, Vec<Line<'
         .any(|r| r.item.key() == from && !r.item.planning.links.is_empty());
     if has_links {
         lines.push(Line::from(vec![
-            Span::styled("1-9", theme::KEY),
-            Span::styled(" opens that link", theme::DIM),
+            Span::styled("1-9", theme::key()),
+            Span::styled(" opens that link", theme::dim()),
         ]));
     }
     lines.push(if item.starts_with(TASK_URL) {
         Line::from(vec![
-            Span::styled("Esc", theme::KEY),
-            Span::styled(" closes · a plain task has no web page", theme::DIM),
+            Span::styled("Esc", theme::key()),
+            Span::styled(" closes · a plain task has no web page", theme::dim()),
         ])
     } else {
         Line::from(vec![
             Span::styled(
                 format!("Enter {}", state.keys.label(Action::Open)),
-                theme::KEY,
+                theme::key(),
             ),
-            Span::styled(format!(" opens {} · ", item), theme::DIM),
-            Span::styled("Esc", theme::KEY),
-            Span::styled(" closes", theme::DIM),
+            Span::styled(format!(" opens {} · ", item), theme::dim()),
+            Span::styled("Esc", theme::key()),
+            Span::styled(" closes", theme::dim()),
         ])
     });
     (title, lines)

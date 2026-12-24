@@ -63,12 +63,16 @@ pub fn topology() -> flowmap::Topology {
     let t = node(t, "http", "HTTP", &["forge::http"]);
     let t = node(t, "tracker", "Tracker", &["tracker"]);
     let t = node(t, "store", "Store", &["store", "config"]);
+    // The palette crate loads ~/.config/theme/palette.toml and reloads it on change; its spans
+    // carry peer = "theme_file".
+    let t = t.node("palette", "Theme", &["palette"]);
     t.column("External")
         .node("github", "GitHub", &[])
         .node("gitlab", "GitLab", &[])
         .node("token_cmd", "token_cmd", &[])
         .node("task", "task", &[])
         .node("timew", "timew", &[])
+        .node("theme_file", "Theme file", &[])
 }
 
 fn filter() -> EnvFilter {

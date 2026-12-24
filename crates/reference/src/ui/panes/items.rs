@@ -76,7 +76,7 @@ impl Pane for Items {
             } else {
                 "Nothing here. r refreshes, / filters."
             };
-            frame.render_widget(Line::styled(text, theme::DIM), area);
+            frame.render_widget(Line::styled(text, theme::dim()), area);
             return;
         }
 
@@ -129,18 +129,18 @@ impl Pane for Items {
             let item = &row.item;
             let next = &row.steps[0];
             let marker = if state.is_tracking(item) {
-                Span::styled("⏱", theme::TRACKING)
+                Span::styled("⏱", theme::tracking())
             } else {
                 match state.deferred(item, today) {
-                    Some(Deferred::Waiting) => Span::styled("◌", theme::DIM),
-                    Some(Deferred::Reviewed(_)) => Span::styled("✓", theme::DIM),
+                    Some(Deferred::Waiting) => Span::styled("◌", theme::dim()),
+                    Some(Deferred::Reviewed(_)) => Span::styled("✓", theme::dim()),
                     None => Span::raw(" "),
                 }
             };
             let mut cells = vec![
                 Cell::from(marker),
                 Cell::from(Span::styled(item.kind.badge(), theme::kind(item.kind))),
-                Cell::from(Span::styled(item.reference.clone(), theme::DIM)),
+                Cell::from(Span::styled(item.reference.clone(), theme::dim())),
                 Cell::from(item.title.clone()),
             ];
             if show_chunks {
@@ -153,18 +153,18 @@ impl Pane for Items {
                 let p = row.priority.as_ref();
                 cells.push(Cell::from(Span::styled(
                     p.map_or(String::new(), |p| p.label.clone()),
-                    p.map_or(theme::DIM, |p| theme::priority(p.rank)),
+                    p.map_or(theme::dim(), |p| theme::priority(p.rank)),
                 )));
             }
             if show_due {
                 cells.push(Cell::from(Span::styled(
                     item.due_date
                         .map_or(String::new(), |d| d.format("%d %b %y").to_string()),
-                    item.due_date.map_or(theme::DIM, theme::due),
+                    item.due_date.map_or(theme::dim(), theme::due),
                 )));
             }
             if show_updated {
-                cells.push(Cell::from(Span::styled(ago(item.updated_at), theme::DIM)));
+                cells.push(Cell::from(Span::styled(ago(item.updated_at), theme::dim())));
             }
             cells.push(Cell::from(Span::styled(
                 next.label.clone(),
@@ -232,11 +232,11 @@ impl Pane for Items {
 fn chunks_cell(p: &Progress) -> Cell<'static> {
     let count = format!("{}/{}", p.done, p.total);
     match p.next {
-        _ if p.done == p.total => Cell::from(Span::styled(format!("{count} ✓"), theme::GOOD)),
+        _ if p.done == p.total => Cell::from(Span::styled(format!("{count} ✓"), theme::good())),
         Some(day) => Cell::from(Span::styled(
             format!("{count} · {}", day.format("%a %d")),
-            theme::DIM,
+            theme::dim(),
         )),
-        None => Cell::from(Span::styled(format!("{count} · unplanned"), theme::WARN)),
+        None => Cell::from(Span::styled(format!("{count} · unplanned"), theme::warn())),
     }
 }
