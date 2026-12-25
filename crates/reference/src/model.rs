@@ -181,6 +181,9 @@ pub struct Planning {
     pub parent: Option<String>,
     /// The day it was finished, for a completed task. Such tasks only show as done on the plan.
     pub completed: Option<NaiveDate>,
+    /// The day its forge project plans to start it (GitHub Projects' `Start date`). `P` puts
+    /// it on the plan that day. Unlike `WorkItem::start_date`, it never hides the item.
+    pub project_start: Option<NaiveDate>,
     /// Documentation and the like, added with `L`, oldest first.
     pub links: Vec<Link>,
     /// The area's own fields (a book's pages, a painting's medium, …), edited with `f`.
@@ -360,6 +363,12 @@ pub fn merge_duplicates(items: Vec<WorkItem>) -> Vec<WorkItem> {
                 }
                 if existing.planning == Planning::default() {
                     existing.planning = item.planning;
+                } else {
+                    // Two partial copies (a search hit and a sub-issue) each know something.
+                    let p = &mut existing.planning;
+                    p.parent = p.parent.take().or(item.planning.parent);
+                    p.completed = p.completed.or(item.planning.completed);
+                    p.project_start = p.project_start.or(item.planning.project_start);
                 }
             }
             None => out.push(item),
@@ -482,6 +491,22 @@ mod tests {
             vec![Role::Author, Role::Assignee, Role::Reviewer]
         );
         assert!(merged[0].mr.is_some());
+    }
+
+    #[test]
+    fn merging_two_partial_plannings_keeps_what_each_knows() {
+        let mut search = sample("u1");
+        let day = |s: &str| s.parse::<NaiveDate>().ok();
+        search.planning.completed = day("2026-12-22");
+        let mut chunk = sample("u1");
+        chunk.planning.parent = Some("parent".into());
+        chunk.planning.project_start = day("2027-02-02");
+
+        let merged = merge_duplicates(vec![search, chunk]);
+
+        assert_eq!(merged[0].planning.parent.as_deref(), Some("parent"));
+        assert_eq!(merged[0].planning.completed, day("2026-12-22"));
+        assert_eq!(merged[0].planning.project_start, day("2027-02-02"));
     }
 
     #[test]
