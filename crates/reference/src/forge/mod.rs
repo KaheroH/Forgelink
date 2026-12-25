@@ -28,6 +28,9 @@ pub enum ForgeAction {
         note: Option<String>,
     },
     Comment(String),
+    /// Mark work begun: a GitHub issue goes to In Progress on its Project, with today as its
+    /// Start date; a Taskwarrior task is `task start`ed.
+    StartWork,
     Approve,
     Unapprove,
     Merge,
@@ -38,6 +41,7 @@ impl ForgeAction {
         match self {
             ForgeAction::MarkDone { .. } => "Marked done",
             ForgeAction::Comment(_) => "Commented on",
+            ForgeAction::StartWork => "Starting",
             ForgeAction::Approve => "Approved",
             ForgeAction::Unapprove => "Unapproved",
             ForgeAction::Merge => "Merged",

@@ -370,6 +370,10 @@ impl Forge for GitLab {
                 "only tasks are marked done – close {} on GitLab",
                 item.reference
             ),
+            ForgeAction::StartWork => bail!(
+                "starting work is only wired up for GitHub Projects – move {} on GitLab",
+                item.reference
+            ),
             ForgeAction::Comment(_) if kind.is_empty() => {
                 bail!("can only comment on issues and MRs")
             }

@@ -36,6 +36,13 @@ pub enum Action {
     Refresh,
     Track,
     StopTracking,
+    /// Take back the newest Taskwarrior change made from a key this session.
+    Undo,
+    /// Put back the newest undone change.
+    Redo,
+    /// Mark work begun on the selected item: a GitHub issue to In Progress (a chunk's issue),
+    /// or `task start`. Unbound by default; with `[taskwarrior] time = "off"` it takes `s`.
+    StartWork,
     Annotate,
     Open,
     Comment,
@@ -122,6 +129,8 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::Unapprove, &["U"]),
     (Action::Merge, &["M"]),
     (Action::MarkDone, &["d"]),
+    (Action::Undo, &["u"]),
+    (Action::Redo, &["C-r"]),
     (Action::Filter, &["/"]),
     (Action::ClearFilters, &["Esc"]),
     (Action::ToggleWaiting, &["W"]),
@@ -317,6 +326,22 @@ impl Keymap {
         Ok(Keymap { by_key, by_action })
     }
 
+    /// Bind `spec` to `action` when the action has no keys yet (from the defaults or the
+    /// config) and the key is free. Returns whether it did.
+    pub fn bind_if_free(&mut self, action: Action, spec: &str) -> bool {
+        let Ok(key) = Key::parse(spec) else {
+            return false;
+        };
+        if self.by_action.get(&action).is_some_and(|k| !k.is_empty())
+            || self.by_key.contains_key(&key)
+        {
+            return false;
+        }
+        self.by_key.insert(key, action);
+        self.by_action.insert(action, vec![key]);
+        true
+    }
+
     /// Drop every key bound to `actions`, so they do nothing and their hints and help lines go.
     pub fn unbind(&mut self, actions: &[Action]) {
         for action in actions {
@@ -398,6 +423,22 @@ mod tests {
             None
         );
         assert_eq!(keys.label(Action::Track), "");
+    }
+
+    #[test]
+    fn bind_if_free_takes_a_free_key_for_an_unbound_action_only() {
+        let mut keys = Keymap::default();
+        assert!(
+            !keys.bind_if_free(Action::StartWork, "s"),
+            "s is still tracking's"
+        );
+        keys.unbind(&[Action::Track]);
+        assert!(keys.bind_if_free(Action::StartWork, "s"));
+        assert_eq!(keys.action(&key('s')), Some(Action::StartWork));
+        assert!(
+            !keys.bind_if_free(Action::StartWork, "z"),
+            "already has a key"
+        );
     }
 
     #[test]

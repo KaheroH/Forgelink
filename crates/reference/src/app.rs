@@ -598,6 +598,13 @@ impl App {
         if tracking_off {
             info!("unbound the tracking keys because [taskwarrior] time is off");
             keys.unbind(&[Action::Track, Action::StopTracking]);
+            if keys.bind_if_free(Action::StartWork, "s") {
+                info!("bound s to start_work because tracking no longer uses it");
+            } else {
+                info!(
+                    "left start_work's keys as they are because it already has one or s is taken"
+                );
+            }
         }
         let state = AppState {
             forges: forges.iter().map(|f| ForgeState::new(f.name())).collect(),
@@ -678,6 +685,7 @@ impl App {
     /// Run `f` as a job of its own, with a fresh trace ID, for work no key asked for.
     fn background(&mut self, job: &'static str, f: impl FnOnce(&mut Self)) {
         let id = trace::new_id();
+        crate::undo::skip(&id);
         let _trace = trace::enter(&id);
         let _span = info_span!("background", trace_id = %id, job).entered();
         f(self)
@@ -927,10 +935,97 @@ impl App {
         }
     }
 
+    /// `u`: take back the newest step of Taskwarrior writes made from a key this session.
+    pub fn undo(&mut self) {
+        let Some(step) = crate::undo::pop_undo() else {
+            self.state.notify("Nothing to undo", false);
+            return;
+        };
+        let tw = self.tw.clone();
+        self.plan_write(async move {
+            match tw.undo_step(&step).await {
+                Ok(crate::undo::Applied::Done) => {
+                    let label = step.label();
+                    crate::undo::undone(step);
+                    Ok(format!("Undid: {label} · C-r redo"))
+                }
+                Ok(crate::undo::Applied::Changed(task)) => {
+                    info!(label = %step.label(), %task, "dropped the step from undo because a task changed after it");
+                    anyhow::bail!("{task} has changed since, so it's left as it is and the step is dropped from undo")
+                }
+                Err(e) => {
+                    crate::undo::restore_undo(step);
+                    Err(e)
+                }
+            }
+        });
+    }
+
+    /// `C-r`: put back the newest undone step.
+    pub fn redo(&mut self) {
+        let Some(step) = crate::undo::pop_redo() else {
+            self.state.notify("Nothing to redo", false);
+            return;
+        };
+        let tw = self.tw.clone();
+        self.plan_write(async move {
+            match tw.redo_step(&step).await {
+                Ok(crate::undo::Applied::Changed(task)) => {
+                    info!(label = %step.label(), %task, "dropped the step from redo because a task changed after the undo");
+                    anyhow::bail!("{task} has changed since, so it's left as it is and the step is dropped from redo")
+                }
+                Ok(crate::undo::Applied::Done) => {
+                    let label = step.label();
+                    info!(%label, "redid a step");
+                    crate::undo::redone(step);
+                    Ok(format!("Redid: {label}"))
+                }
+                Err(e) => {
+                    crate::undo::restore_redo(step);
+                    Err(e)
+                }
+            }
+        });
+    }
+
+    /// `s` with tracking off: work begins. A chunk of an issue starts its issue, since the
+    /// issue is what carries a status; anything else starts itself.
+    pub fn start_work(&mut self) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        let parent = item
+            .planning
+            .parent
+            .as_deref()
+            .filter(|p| item.task_uuid().is_some() && !p.starts_with(crate::model::TASK_URL));
+        let target = match parent {
+            Some(key) => match self.state.rows.iter().find(|r| r.item.key() == key) {
+                Some(row) => {
+                    debug!(chunk = %item.reference, issue = %row.item.reference, "starting the chunk's issue, which carries the status");
+                    row.item.clone()
+                }
+                None => {
+                    self.state.notify(
+                        format!("{}'s issue isn't on the list", item.reference),
+                        true,
+                    );
+                    return;
+                }
+            },
+            None => item,
+        };
+        self.perform_on(target, ForgeAction::StartWork);
+    }
+
     pub fn perform(&mut self, action: ForgeAction) {
         let Some(item) = self.selected_item() else {
             return;
         };
+        self.perform_on(item, action);
+    }
+
+    fn perform_on(&mut self, item: WorkItem, action: ForgeAction) {
         let Some(forge) = self.forge_named(&item.forge) else {
             self.state
                 .notify(format!("No forge named {}", item.forge), true);
@@ -1075,7 +1170,9 @@ impl App {
                     }
                 }
             }
-            Msg::WordCounts(counted) => self.apply_word_counts(counted),
+            Msg::WordCounts(counted) => {
+                self.background("word counts", |app| app.apply_word_counts(counted))
+            }
             Msg::DatesSynced(Ok(0)) => {}
             Msg::DatesSynced(Ok(n)) => self
                 .state

@@ -15,7 +15,7 @@ use futures::{StreamExt, stream};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::sync::OnceCell;
-use tracing::{debug, instrument, warn};
+use tracing::{debug, info, instrument, warn};
 
 use super::http::{Api, base_url};
 use super::{COMMENTS, Forge, ForgeAction};
@@ -77,6 +77,18 @@ struct SearchItem {
 /// The Project fields `P` plans from. These are the names GitHub's roadmap template uses.
 const START_FIELD: &str = "Start date";
 const DUE_FIELD: &str = "Target date";
+
+/// What `start_work` reads: each Project item's status, and the field ids to change it.
+const START_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { projectItems(first: 10) { ...status } parent { number repository { name } projectItems(first: 10) { ...status } } } } } fragment status on ProjectV2ItemConnection { nodes { id status: fieldValueByName(name: \"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } project { id title statusField: field(name: \"Status\") { ... on ProjectV2SingleSelectField { id options { id name } } } startField: field(name: \"Start date\") { ... on ProjectV2Field { id } } } } }";
+
+const SET_FIELD: &str = "mutation($project: ID!, $item: ID!, $field: ID!, $value: ProjectV2FieldValue!) { updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: $value }) { projectV2Item { id } } }";
+
+#[derive(Debug, PartialEq)]
+enum Moved {
+    NotOnProject,
+    Already,
+    Changed,
+}
 
 const DATES_FRAGMENT: &str = "fragment dates on Issue { projectItems(first: 10) { nodes { fieldValues(first: 30) { nodes { ... on ProjectV2ItemFieldDateValue { date field { ... on ProjectV2FieldCommon { name } } } } } } } }";
 
@@ -273,27 +285,7 @@ impl GitHub {
                 ));
             }
             query.push_str(&format!(" }} {DATES_FRAGMENT}"));
-            let resp: GraphQl = self
-                .api
-                .send(
-                    reqwest::Method::POST,
-                    self.graphql,
-                    Some(&json!({ "query": query })),
-                )
-                .await?
-                .json()
-                .await?;
-            if let Some(errors) = &resp.errors {
-                let first = errors.first().map_or("", |e| e.message.as_str());
-                if resp.data.is_none() {
-                    bail!("GraphQL refused the Project query: {first}");
-                }
-                debug!(
-                    errors = errors.len(),
-                    first, "GraphQL answered with some errors; using what came back"
-                );
-            }
-            let data = resp.data.unwrap_or_default();
+            let data = self.graphql(json!({ "query": query })).await?;
             for (i, key) in batch.iter().enumerate() {
                 let issue = data
                     .get(&format!("i{i}"))
@@ -310,6 +302,149 @@ impl GitHub {
             .count();
         debug!(dated, "read Project dates");
         Ok(out)
+    }
+
+    /// One GraphQL request. Fails when GitHub returns no data at all (a missing scope, say);
+    /// partial errors next to data are logged and the data is used.
+    async fn graphql(
+        &self,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Map<String, serde_json::Value>> {
+        let resp: GraphQl = self
+            .api
+            .send(reqwest::Method::POST, self.graphql, Some(&body))
+            .await?
+            .json()
+            .await?;
+        if let Some(errors) = &resp.errors {
+            let first = errors.first().map_or("", |e| e.message.as_str());
+            if resp.data.is_none() {
+                bail!("GraphQL refused the query: {first}");
+            }
+            debug!(
+                errors = errors.len(),
+                first, "GraphQL answered with some errors; using what came back"
+            );
+        }
+        Ok(resp.data.unwrap_or_default())
+    }
+
+    /// `s`: the issue goes to In Progress on every Project it's on, with today as its Start
+    /// date. A parent still in Todo follows, since one of its steps has begun. Needs the
+    /// `project` scope.
+    #[instrument(skip_all, fields(item = %item.reference, peer = "github"), err)]
+    async fn start_work(&self, item: &WorkItem) -> Result<String> {
+        let (owner, name) = item
+            .remote
+            .project
+            .split_once('/')
+            .unwrap_or((&item.remote.project, ""));
+        let data = self
+            .graphql(json!({
+                "query": START_QUERY,
+                "variables": { "owner": owner, "name": name, "number": item.remote.number },
+            }))
+            .await?;
+        let issue = &data["repository"]["issue"];
+        let today = chrono::Local::now().date_naive();
+        let mine = self
+            .move_to_in_progress(
+                &issue["projectItems"]["nodes"],
+                today,
+                &item.reference,
+                false,
+            )
+            .await?;
+        if mine == Moved::NotOnProject {
+            bail!(
+                "{} isn't on a GitHub Project, so it has no status to change",
+                item.reference
+            );
+        }
+        let mut message = match mine {
+            Moved::Already => format!("{} is already In Progress", item.reference),
+            _ => format!(
+                "{} is In Progress, started {}",
+                item.reference,
+                today.format("%a %d %b")
+            ),
+        };
+        let parent = &issue["parent"];
+        if !parent.is_null() {
+            let reference = format!(
+                "{}#{}",
+                parent["repository"]["name"].as_str().unwrap_or_default(),
+                parent["number"]
+            );
+            if self
+                .move_to_in_progress(&parent["projectItems"]["nodes"], today, &reference, true)
+                .await?
+                == Moved::Changed
+            {
+                message.push_str(&format!(" · {reference} too"));
+            }
+        }
+        Ok(message)
+    }
+
+    /// Sets each Project item's Status to In Progress and its Start date to `today`. With
+    /// `only_from_todo`, an item whose Status isn't Todo is left alone (a parent already going).
+    async fn move_to_in_progress(
+        &self,
+        items: &serde_json::Value,
+        today: NaiveDate,
+        reference: &str,
+        only_from_todo: bool,
+    ) -> Result<Moved> {
+        let items = items.as_array().map(Vec::as_slice).unwrap_or_default();
+        if items.is_empty() {
+            return Ok(Moved::NotOnProject);
+        }
+        let mut result = Moved::Already;
+        for it in items {
+            let project = &it["project"];
+            let status = it["status"]["name"].as_str().unwrap_or_default();
+            let title = project["title"].as_str().unwrap_or_default();
+            if status == "In Progress" || (only_from_todo && status != "Todo") {
+                debug!(
+                    reference,
+                    project = title,
+                    status,
+                    "left the Project status as is"
+                );
+                continue;
+            }
+            let option = project["statusField"]["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|o| o["name"] == "In Progress")
+                .and_then(|o| o["id"].as_str())
+                .ok_or_else(|| anyhow::anyhow!("{title} has no In Progress status"))?;
+            let set = |field: &serde_json::Value, value: serde_json::Value| {
+                json!({
+                    "query": SET_FIELD,
+                    "variables": {
+                        "project": project["id"], "item": it["id"], "field": field, "value": value,
+                    },
+                })
+            };
+            self.graphql(set(
+                &project["statusField"]["id"],
+                json!({ "singleSelectOptionId": option }),
+            ))
+            .await?;
+            if !project["startField"]["id"].is_null() {
+                self.graphql(set(
+                    &project["startField"]["id"],
+                    json!({ "date": today.to_string() }),
+                ))
+                .await?;
+            }
+            info!(reference, project = title, from = status, %today, "moved to In Progress and set its Start date");
+            result = Moved::Changed;
+        }
+        Ok(result)
     }
 
     /// Fills in each issue's Project start and, from `Target date`, its due date. Without
@@ -562,6 +697,11 @@ impl Forge for GitHub {
                 "only tasks are marked done – close {} on GitHub",
                 item.reference
             ),
+            ForgeAction::StartWork if is_pr => bail!(
+                "{} is a PR; only issues have a Project status here",
+                item.reference
+            ),
+            ForgeAction::StartWork => return self.start_work(item).await,
             ForgeAction::Comment(_) if n == 0 => bail!("can only comment on issues and PRs"),
             ForgeAction::Comment(body) => {
                 self.write(

@@ -6,6 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::layout::Toward;
 use super::{Command, panes};
 use crate::app::DayMove;
+use crate::forge::ForgeAction;
 use crate::keys::{Action, Keymap};
 
 /// Shown by `?`, with each action's keys filled in from the keymap.
@@ -37,6 +38,14 @@ const HELP: &[(&[Action], &str)] = &[
     ),
     (&[Action::Track], "start or stop tracking the item"),
     (&[Action::StopTracking], "stop whatever is being tracked"),
+    (
+        &[Action::Undo, Action::Redo],
+        "undo / redo a Taskwarrior change made this session",
+    ),
+    (
+        &[Action::StartWork],
+        "start work: issue to In Progress (a chunk's issue), or task start",
+    ),
     (&[Action::Annotate], "annotate: note what you did"),
     (
         &[Action::Review],
@@ -169,6 +178,9 @@ pub fn global(action: Action) -> Option<Command> {
         Action::Refresh => Command::Refresh,
         Action::Track => Command::ToggleTracking,
         Action::StopTracking => Command::StopTracking,
+        Action::StartWork => Command::Perform(ForgeAction::StartWork),
+        Action::Undo => Command::Undo,
+        Action::Redo => Command::Redo,
         Action::Annotate => Command::Annotate,
         Action::Open | Action::Select => Command::Open,
         Action::Comment => Command::Comment,

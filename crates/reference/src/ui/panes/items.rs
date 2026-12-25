@@ -249,6 +249,7 @@ impl Pane for Items {
     fn hints(&self) -> &'static [Hint] {
         &[
             (&[Action::Track], "track"),
+            (&[Action::StartWork], "start"),
             (&[Action::Annotate], "note"),
             (&[Action::Open], "open"),
             (&[Action::Comment], "comment"),
