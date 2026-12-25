@@ -4,6 +4,7 @@
 //! up in the Ctrl-w pickers and can be named in `[[view]]` layouts.
 
 mod agenda;
+mod areas;
 mod backlog;
 mod day;
 mod detail;
@@ -100,6 +101,11 @@ pub const REGISTRY: &[PaneKind] = &[
         name: "forges",
         about: "Forge status and time-tracking mode; Space hides a forge",
         make: || Box::new(forges::Forges::default()),
+    },
+    PaneKind {
+        name: "areas",
+        about: "Open and today counts per area (coding, reading, …); Space hides an area",
+        make: || Box::new(areas::Areas::default()),
     },
 ];
 

@@ -153,10 +153,12 @@ pub fn short_day(day: NaiveDate) -> String {
     day.format("%a %d").to_string()
 }
 
-/// Whether `row` comes from a hidden forge. Hidden rows stay on the plan, because the work is
-/// still scheduled, but they're drawn dimmed. A chunk counts as hidden when its issue's forge is.
+/// Whether `row` comes from a hidden forge or a hidden area. Hidden rows stay on the plan,
+/// because the work is still scheduled, but they're drawn dimmed. A chunk counts as hidden when
+/// its issue's forge is. Its area is its own, since chunks copy their parent's project.
 pub fn hidden(row: &Row, state: &AppState) -> bool {
-    from_hidden_forge(row, &state.rows, |forge| state.forge_hidden(forge))
+    state.area_hidden(row.item.area())
+        || from_hidden_forge(row, &state.rows, |forge| state.forge_hidden(forge))
 }
 
 fn from_hidden_forge(row: &Row, rows: &[Row], hidden: impl Fn(&str) -> bool) -> bool {

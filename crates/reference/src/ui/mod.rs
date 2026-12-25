@@ -77,6 +77,7 @@ pub enum Command {
     ToggleChunks,
     /// Hide or show one forge's items, by its config name.
     ToggleForge(String),
+    ToggleArea(String),
     Help,
     /// Pop up the selected task's parent: the issue or MR a chunk belongs to.
     ShowParent,
@@ -184,7 +185,16 @@ pub fn default_views() -> Vec<ViewSpec> {
         },
         ViewSpec {
             name: "Work".into(),
-            layout: row(vec![pane("items", 3), pane("detail", 2)]),
+            // Areas sits under the detail: it scopes the items list, so it stays beside it.
+            layout: row(vec![
+                pane("items", 3),
+                LayoutSpec::Split {
+                    split: SplitDir::Column,
+                    weight: 2,
+                    size: None,
+                    children: vec![pane("detail", 3), pane("areas", 1)],
+                },
+            ]),
         },
         ViewSpec {
             name: "Epics".into(),
@@ -493,6 +503,7 @@ impl Ui {
             Command::ToggleDeferred => app.state.toggle_deferred(),
             Command::ToggleChunks => app.state.toggle_chunks(),
             Command::ToggleForge(name) => app.toggle_forge(name),
+            Command::ToggleArea(name) => app.toggle_area(name),
             Command::ClearFilters => {
                 app.state.set_filter(String::new());
                 app.state.set_epic_filter(None);
@@ -657,7 +668,11 @@ impl Ui {
             let pane = view.panes.get_mut(&id).expect("layout and panes agree");
             let block = Block::bordered()
                 .title(format!(" {} ", pane.title(state)))
-                .border_style(if focused { theme::focus() } else { theme::dim() });
+                .border_style(if focused {
+                    theme::focus()
+                } else {
+                    theme::dim()
+                });
             let inner = block.inner(rect);
             frame.render_widget(block, rect);
             pane.render(frame, inner, state);

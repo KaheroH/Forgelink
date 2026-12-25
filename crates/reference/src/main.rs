@@ -9,6 +9,7 @@
 //! `trace` sits beside them all: logging, and the trace ID each user action carries.
 
 mod app;
+mod area;
 mod config;
 mod forge;
 mod keys;

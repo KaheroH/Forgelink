@@ -855,7 +855,7 @@ checksum = "0ce7134b9999ecaf8bcd65542e436736ef32ddca1b3e06094cb6ec5755203b80"
 [[package]]
 name = "flowmap"
 version = "0.1.0"
-source = "git+https://github.com/KaheroH/flowmap?rev=99bb1b883fa01612dc33de47a8fab099aba9cbc6#99bb1b883fa01612dc33de47a8fab099aba9cbc6"
+source = "git+https://github.com/KaheroH/flowmap?rev=28cce6470efb79c5aebeffef7745fa3311aa57a7#28cce6470efb79c5aebeffef7745fa3311aa57a7"
 dependencies = [
  "chrono",
  "palette 0.1.0",

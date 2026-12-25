@@ -233,6 +233,12 @@ impl WorkItem {
         &self.url
     }
 
+    /// The area of my life this belongs to: `reading` for `life.reading.dune`, `coding` for
+    /// forge items and every other project. See `area::of`.
+    pub fn area(&self) -> &str {
+        crate::area::of(&self.project)
+    }
+
     pub fn repo_name(&self) -> &str {
         self.project.rsplit('/').next().unwrap_or(&self.project)
     }

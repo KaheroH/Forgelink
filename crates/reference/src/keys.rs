@@ -49,7 +49,7 @@ pub enum Action {
     ToggleChunks,
     /// Hide the item until tomorrow, or for a count of days (`3R`); `0R` asks for a date.
     Review,
-    /// Forges pane: hide or show that forge's items everywhere.
+    /// Forges and Areas panes: hide or show that forge's or area's rows everywhere.
     HideForge,
     Help,
     FocusNext,

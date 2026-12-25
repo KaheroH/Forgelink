@@ -114,7 +114,7 @@ pub struct AppState {
     pub show_deferred: bool,
     /// Show chunks in the items list as rows of their own, rather than folded into their issue.
     pub show_chunks: bool,
-    /// Reviews and hidden forges, as last saved.
+    /// Reviews, hidden forges and hidden areas, as last saved.
     pub saved: Saved,
     /// Shared rather than per pane, because the selection moves through rows in display order.
     pub items_sort: Sort<ItemSort>,
@@ -155,6 +155,19 @@ impl AppState {
         self.saved.hidden_forges.contains(name)
     }
 
+    pub fn area_hidden(&self, name: &str) -> bool {
+        self.saved.hidden_areas.contains(name)
+    }
+
+    /// Each area's open and today counts, hidden areas included so they can be shown again.
+    pub fn area_counts(&self) -> Vec<crate::area::Count> {
+        crate::area::counts(
+            &self.rows,
+            today(),
+            self.saved.hidden_areas.iter().map(String::as_str),
+        )
+    }
+
     pub fn deferred(&self, item: &WorkItem, today: NaiveDate) -> Option<Deferred> {
         if let Some(review) = self.saved.reviews.get(item.key())
             && review.lapsed(item, today).is_none()
@@ -164,11 +177,12 @@ impl AppState {
         item.is_waiting(today).then_some(Deferred::Waiting)
     }
 
-    /// Rows from forges that aren't hidden, ignoring every other filter.
-    fn shown_forge_rows(&self) -> impl Iterator<Item = &Row> {
+    /// Rows from forges and areas that aren't hidden, ignoring every other filter.
+    fn shown_rows(&self) -> impl Iterator<Item = &Row> {
         self.rows
             .iter()
             .filter(|r| !self.forge_hidden(&r.item.forge))
+            .filter(|r| !self.area_hidden(r.item.area()))
     }
 
     /// Rows matching every filter, in display order.
@@ -180,7 +194,7 @@ impl AppState {
         } else {
             plan::folded_chunks(&self.rows)
         };
-        self.shown_forge_rows()
+        self.shown_rows()
             .filter(|r| !r.item.is_done())
             .filter(|r| !folded.contains(r.item.key()))
             .filter(|r| self.epic_filter.is_none() || r.item.epic == self.epic_filter)
@@ -189,10 +203,10 @@ impl AppState {
             .collect()
     }
 
-    /// How many rows are waiting and how many reviewed, among forges that are shown.
+    /// How many rows are waiting and how many reviewed, among forges and areas that are shown.
     pub fn deferred_counts(&self) -> (usize, usize) {
         let today = today();
-        self.shown_forge_rows()
+        self.shown_rows()
             .filter_map(|r| self.deferred(&r.item, today))
             .fold((0, 0), |(w, r), d| match d {
                 Deferred::Waiting => (w + 1, r),
@@ -833,6 +847,24 @@ impl App {
         self.state.fix_selection();
         let what = if hidden { "hidden" } else { "shown" };
         self.state.notify(format!("{name} items {what}"), false);
+    }
+
+    pub fn toggle_area(&mut self, name: String) {
+        let hidden = !self.state.saved.hidden_areas.remove(&name);
+        if hidden {
+            self.state.saved.hidden_areas.insert(name.clone());
+        }
+        let rows = self
+            .state
+            .rows
+            .iter()
+            .filter(|r| r.item.area() == name)
+            .count();
+        info!(area = %name, hidden, rows, "toggled an area's rows");
+        self.save();
+        self.state.fix_selection();
+        let what = if hidden { "hidden" } else { "shown" };
+        self.state.notify(format!("{name} {what}"), false);
     }
 
     fn save(&mut self) {

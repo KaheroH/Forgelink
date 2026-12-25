@@ -74,7 +74,7 @@ const HELP: &[(&[Action], &str)] = &[
     ),
     (
         &[Action::HideForge],
-        "forges: hide or show that forge's items",
+        "forges, areas: hide or show that forge's or area's rows",
     ),
     (
         &[Action::ToggleChunks],

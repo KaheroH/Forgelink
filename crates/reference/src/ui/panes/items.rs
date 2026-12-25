@@ -58,6 +58,7 @@ impl Pane for Items {
             .saved
             .hidden_forges
             .iter()
+            .chain(&state.saved.hidden_areas)
             .map(String::as_str)
             .collect();
         if !hidden.is_empty() {

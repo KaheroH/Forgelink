@@ -93,7 +93,7 @@ token_cmd = "pass show github.com/token"
 # `row` lays children out left to right, `column` top to bottom; `weight` is the relative size.
 # `size = N` fixes a child at N rows (in a column) or columns (in a row), borders included,
 # and the weighted children share what is left.
-# Panes: week, day, agenda, backlog, items, detail, epics, log, forges.
+# Panes: week, day, agenda, backlog, items, detail, epics, log, forges, areas.
 # Leave views out entirely to get the defaults below.
 [[view]]
 name = "Plan"
@@ -106,7 +106,7 @@ layout = { split = "row", children = [
 name = "Work"
 layout = { split = "row", children = [
   { pane = "items", weight = 3 },
-  { split = "column", weight = 2, children = [{ pane = "detail", weight = 3 }, { pane = "forges" }] },
+  { split = "column", weight = 2, children = [{ pane = "detail", weight = 3 }, { pane = "areas" }] },
 ] }
 
 [[view]]
