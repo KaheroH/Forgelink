@@ -49,6 +49,8 @@ pub enum Command {
     /// Handled entirely inside a pane (e.g. scrolling); just redraw.
     Redraw,
     Refresh,
+    Undo,
+    Redo,
     Select(isize),
     SortItems(Sort<ItemSort>),
     ToggleByType,
@@ -605,6 +607,9 @@ impl Ui {
             Command::Unapprove => self.confirm(&app.state, "Unapprove", ForgeAction::Unapprove),
             Command::Merge => self.confirm(&app.state, "Merge", ForgeAction::Merge),
             Command::MarkDone => self.mark_done(app, terminal)?,
+            Command::Perform(ForgeAction::StartWork) => app.start_work(),
+            Command::Undo => app.undo(),
+            Command::Redo => app.redo(),
             Command::Perform(action) => app.perform(action),
             Command::Filter => {
                 self.modal = Some(Modal::input(InputPurpose::Filter, app.state.filter.clone()))

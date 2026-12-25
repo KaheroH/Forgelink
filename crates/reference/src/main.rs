@@ -23,6 +23,7 @@ mod store;
 mod trace;
 mod tracker;
 mod ui;
+mod undo;
 mod wordcount;
 
 use std::path::{Path, PathBuf};

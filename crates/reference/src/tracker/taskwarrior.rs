@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{Local, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncWriteExt, process::Command};
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 use uuid::Uuid;
 
 use crate::model::WorkItem;
@@ -239,11 +239,124 @@ fn open_with(first: &str) -> Vec<&str> {
 
 pub struct Taskwarrior {
     tag: String,
+    /// Whether writes go in the undo journal. Time tracking's client doesn't: undoing a
+    /// `task start` there would leave Timewarrior's interval running.
+    journal: bool,
 }
 
 impl Taskwarrior {
     pub fn new(tag: &str) -> Self {
-        Taskwarrior { tag: tag.into() }
+        Taskwarrior {
+            tag: tag.into(),
+            journal: true,
+        }
+    }
+
+    /// A client whose writes `u` can't take back.
+    pub fn unjournaled(tag: &str) -> Self {
+        Taskwarrior {
+            tag: tag.into(),
+            journal: false,
+        }
+    }
+
+    /// The task's full export, as `import` takes it back.
+    async fn raw(&self, uuid: Uuid) -> Result<Option<serde_json::Value>> {
+        let json = self.run(&[&uuid.to_string(), "export"], None).await?;
+        let tasks: Vec<serde_json::Value> =
+            serde_json::from_str(&json).context("parsing `task export`")?;
+        Ok(tasks.into_iter().next().map(crate::undo::normalise))
+    }
+
+    /// Run a write on one task, journaling its state around it. `created` skips the
+    /// before-export: the task doesn't exist yet.
+    async fn journaled(
+        &self,
+        uuid: Uuid,
+        created: bool,
+        write: impl Future<Output = Result<String>>,
+    ) -> Result<()> {
+        if !self.journal || !crate::undo::recording() {
+            return write.await.map(drop);
+        }
+        let before = match created {
+            true => None,
+            false => self.raw(uuid).await?,
+        };
+        write.await?;
+        match self.raw(uuid).await? {
+            Some(after) => crate::undo::record(uuid, before, after),
+            None => warn!(%uuid, "the task vanished after a write, so the write can't be undone"),
+        }
+        Ok(())
+    }
+
+    /// Take a step back: each task returns to its state before the step, or is deleted if the
+    /// step created it. Refused, with nothing changed, if any task has changed since.
+    #[instrument(skip_all, fields(label = %step.label(), tasks = step.changes.len()), ret, err)]
+    pub async fn undo_step(&self, step: &crate::undo::Step) -> Result<crate::undo::Applied> {
+        if let Some(changed) = self.changed_since(step, |c| Some(&c.after)).await? {
+            return Ok(crate::undo::Applied::Changed(changed));
+        }
+        for change in step.changes.iter().rev() {
+            match &change.before {
+                Some(before) => self.import_raw(before).await?,
+                None => {
+                    self.run(&[&change.uuid.to_string(), "delete"], None)
+                        .await?;
+                }
+            }
+            debug!(uuid = %change.uuid, created = change.before.is_none(), "restored the task's earlier state");
+        }
+        Ok(crate::undo::Applied::Done)
+    }
+
+    /// Re-apply an undone step: each task takes its state after the step.
+    #[instrument(skip_all, fields(label = %step.label(), tasks = step.changes.len()), ret, err)]
+    pub async fn redo_step(&self, step: &crate::undo::Step) -> Result<crate::undo::Applied> {
+        if let Some(changed) = self.changed_since(step, |c| c.before.as_ref()).await? {
+            return Ok(crate::undo::Applied::Changed(changed));
+        }
+        for change in &step.changes {
+            self.import_raw(&change.after).await?;
+        }
+        Ok(crate::undo::Applied::Done)
+    }
+
+    /// The description of the first task in the step that's no longer as `expected` says (a
+    /// task with no expected state must be deleted, as an undone creation leaves it).
+    async fn changed_since(
+        &self,
+        step: &crate::undo::Step,
+        expected: impl Fn(&crate::undo::Change) -> Option<&serde_json::Value>,
+    ) -> Result<Option<String>> {
+        for change in &step.changes {
+            let now = self.raw(change.uuid).await?;
+            let same = match (expected(change), &now) {
+                (Some(want), Some(now)) => crate::undo::unchanged(now, want),
+                (None, Some(now)) => now["status"] == "deleted",
+                (_, None) => false,
+            };
+            if !same {
+                let differs = match (expected(change), &now) {
+                    (Some(want), Some(now)) => crate::undo::differences(now, want),
+                    (None, Some(now)) => vec![format!("status: \"deleted\" → {}", now["status"])],
+                    (_, None) => vec!["the task is gone".into()],
+                };
+                warn!(uuid = %change.uuid, description = %change.description, ?differs, "refused because the task changed after the step (another write, or a sync)");
+                return Ok(Some(change.description.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn import_raw(&self, task: &serde_json::Value) -> Result<()> {
+        self.run(
+            &["import", "-"],
+            Some(serde_json::to_string(task)?.as_bytes()),
+        )
+        .await
+        .map(drop)
     }
 
     /// The `rc.` overrides are left out of the logged args: they are the same on every call.
@@ -345,7 +458,9 @@ impl Taskwarrior {
     }
 
     pub async fn done(&self, uuid: Uuid) -> Result<()> {
-        self.run(&[&uuid.to_string(), "done"], None).await.map(drop)
+        let id = uuid.to_string();
+        self.journaled(uuid, false, self.run(&[&id, "done"], None))
+            .await
     }
 
     /// Our pending and waiting tasks.
@@ -359,7 +474,8 @@ impl Taskwarrior {
             .into_iter()
             .chain(changes.iter().map(String::as_str))
             .collect();
-        self.run(&args, None).await.map(drop)
+        self.journaled(Uuid::parse_str(&uuid)?, false, self.run(&args, None))
+            .await
     }
 
     #[instrument(skip_all, fields(item = %item.reference), err)]
@@ -384,9 +500,11 @@ impl Taskwarrior {
             forgeurl: Some(item.url.clone()),
             ..Task::default()
         };
-        self.run(
-            &["import", "-"],
-            Some(serde_json::to_string(&task)?.as_bytes()),
+        let json = serde_json::to_string(&task)?;
+        self.journaled(
+            task.uuid,
+            true,
+            self.run(&["import", "-"], Some(json.as_bytes())),
         )
         .await?;
         debug!(uuid = %task.uuid, "created a task because the item had none");
@@ -403,9 +521,9 @@ impl Taskwarrior {
 
     /// Delete a task. Taskwarrior keeps it with status `deleted`, so it can be brought back.
     pub async fn delete(&self, uuid: Uuid) -> Result<()> {
-        self.run(&[&uuid.to_string(), "delete"], None)
+        let id = uuid.to_string();
+        self.journaled(uuid, false, self.run(&[&id, "delete"], None))
             .await
-            .map(drop)
     }
 
     /// What day a date expression (`fri`, `eow`, `today+3d`) means, asked of Taskwarrior itself
@@ -439,29 +557,33 @@ impl Taskwarrior {
             forgeparent: new.parent.clone(),
             ..Task::default()
         };
-        self.run(
-            &["import", "-"],
-            Some(serde_json::to_string(&task)?.as_bytes()),
+        let json = serde_json::to_string(&task)?;
+        self.journaled(
+            task.uuid,
+            true,
+            self.run(&["import", "-"], Some(json.as_bytes())),
         )
         .await?;
         Ok(task.uuid)
     }
 
     pub async fn start(&self, uuid: Uuid) -> Result<()> {
-        self.run(&[&uuid.to_string(), "start"], None)
+        let id = uuid.to_string();
+        self.journaled(uuid, false, self.run(&[&id, "start"], None))
             .await
-            .map(drop)
     }
 
     pub async fn stop(&self, uuid: Uuid) -> Result<()> {
-        self.run(&[&uuid.to_string(), "stop"], None).await.map(drop)
+        let id = uuid.to_string();
+        self.journaled(uuid, false, self.run(&[&id, "stop"], None))
+            .await
     }
 
     pub async fn annotate(&self, uuid: Uuid, text: &str) -> Result<()> {
         // `--` stops Taskwarrior from parsing the note for attributes.
-        self.run(&[&uuid.to_string(), "annotate", "--", text], None)
+        let id = uuid.to_string();
+        self.journaled(uuid, false, self.run(&[&id, "annotate", "--", text], None))
             .await
-            .map(drop)
     }
 
     /// Where hooks live, so we can tell whether the Timewarrior hook is installed.

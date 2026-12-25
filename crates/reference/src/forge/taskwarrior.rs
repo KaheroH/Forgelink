@@ -161,6 +161,12 @@ impl Forge for TaskSource {
                     None => format!("Done: {}", item.title),
                 })
             }
+            // Only reached with time tracking off (that's when `s` means this), so no interval
+            // starts unless the Timewarrior hook is installed.
+            ForgeAction::StartWork => {
+                self.tw.start(uuid).await?;
+                Ok(format!("Started {}", item.reference))
+            }
             // A comment on a task is an annotation: the same note, minus the forge.
             ForgeAction::Comment(body) => {
                 self.tw.annotate(uuid, body).await?;

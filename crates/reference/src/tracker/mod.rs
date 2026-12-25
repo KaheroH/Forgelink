@@ -91,7 +91,7 @@ pub struct Tracker {
 impl Tracker {
     #[instrument(skip_all)]
     pub async fn new(cfg: &TaskConfig) -> Self {
-        let tw = Taskwarrior::new(&cfg.tag);
+        let tw = Taskwarrior::unjournaled(&cfg.tag);
         let mode = match cfg.time {
             TimeMode::Auto => match tw.hooks_dir().await {
                 Ok(dir) if dir.join("on-modify.timewarrior").exists() => {
