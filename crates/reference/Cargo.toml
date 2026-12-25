@@ -18,6 +18,8 @@ clap = { version = "4", features = ["derive"] }
 dirs = "6"
 flowmap = { git = "https://github.com/KaheroH/flowmap", rev = "28cce6470efb79c5aebeffef7745fa3311aa57a7" }
 palette = { git = "https://github.com/KaheroH/palette", branch = "root" }
+# Task types, the registry and the action protocol shared across the ecosystem.
+tend = { git = "https://github.com/KaheroH/tend", branch = "root" }
 futures = "0.3"
 notify = "9"
 ratatui = "0.30"

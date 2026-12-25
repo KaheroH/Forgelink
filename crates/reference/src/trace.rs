@@ -64,6 +64,8 @@ pub fn topology() -> flowmap::Topology {
         "Areas",
         &["area", "fields", "wordcount", "app::words"],
     );
+    // tend: inbox, lists, the directory and the registry behind them.
+    let t = node(t, "tend", "tend", &["tendlink", "app::lists", "ui::launch"]);
     let t = t.column("Sources");
     let t = node(t, "forge.github", "GitHub client", &["forge::github"]);
     let t = node(t, "forge.gitlab", "GitLab client", &["forge::gitlab"]);
@@ -88,6 +90,9 @@ pub fn topology() -> flowmap::Topology {
         .node("theme_file", "Theme file", &[])
         // Writing notes, read for word counts; spans carry peer = "vault".
         .node("vault", "Vault", &[])
+        // tend: the registry file, systemctl (or ssh to the app's host), launched apps.
+        .node("registry_file", "Registry", &[])
+        .node("systemctl", "systemctl", &[])
 }
 
 fn filter() -> EnvFilter {

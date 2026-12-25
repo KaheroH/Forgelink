@@ -174,6 +174,30 @@ name = "Done"
 layout = { split = "row", children = [{ pane = "done", weight = 3 }, { pane = "detail", weight = 2 }] }
 ```
 
+## tend: lists, inbox and directory
+
+forgelink is tend's front end (https://github.com/KaheroH/tend). Four panes read tend's UDAs and registry:
+
+- `inbox`: notes jotted on the phone or with `w`. `m` triages one into a type (or a plain task).
+- `lists`: list items and promoted tasks, grouped by type, each with its action's state and status. `+` promotes a list item, so the dispatcher acts on it, and `!` retries a failed or stuck one.
+- `directory`: every app in `~/.config/tend/registry.toml`, with its host, its units' health, and its types' counts.
+- `app`: the selected app's units (state, next and last run), its types and their commands. `l` opens the app, through `ssh -t <host>` when it runs elsewhere, and forgelink takes the terminal back when it exits.
+
+Items on the `inbox` or `list` stage stay off the plan until they're promoted. The detail pane shows a tend item's type, stage, action state, status, ref and file. A layout with both:
+
+```toml
+[[view]]
+name = "Lists"
+layout = { split = "row", children = [
+  { split = "column", weight = 3, children = [{ pane = "inbox", weight = 1 }, { pane = "lists", weight = 2 }] },
+  { pane = "detail", weight = 2 },
+] }
+
+[[view]]
+name = "Directory"
+layout = { split = "row", children = [{ pane = "directory", weight = 2 }, { pane = "app", weight = 3 }] }
+```
+
 ## Small screens and phones
 
 Below `[ui] compact_below` columns (100 by default), a view shows one pane at a time, full size, with its place and the next pane in the corner (`1/3 · Tab Detail`). `Tab` and the `C-h C-n C-e C-i` focus keys move between panes as if the screen were wide. Below 80 columns the items list drops its chunks and next-step columns, which stay in the detail pane.
@@ -228,6 +252,9 @@ x        grab (several)                             p     drop after the cursor,
 b        break down in $EDITOR                      D     delete a chunk (asks first)
 P        plan sub-issues on their Project start date (on an issue: all of them)
 L        link the task to docs (URL, then title)
+w        jot into the tend inbox                   m     triage the selected note
++        promote a list item                       !     retry its action
+l        (directory, app) open the app
 M-1..9   switch view (bare digits are a count)      Tab   next pane
 [ / ]    previous / next view                       C-h C-n C-e C-i  focus the pane left / below / above / right
 ^w v     split side by side                        ^w s  split stacked

@@ -7,6 +7,7 @@
 //! Each job carries the span it was spawned in, so its result is handled, and logged, under
 //! the same trace ID as the key that started it.
 
+mod lists;
 mod planning;
 mod words;
 
@@ -143,6 +144,16 @@ pub struct AppState {
     pub grabbed: Vec<String>,
     /// The day the plan panes show.
     pub plan_day: NaiveDate,
+    /// tend's apps and task types, from `~/.config/tend/registry.toml`.
+    pub registry: tend::Registry,
+    /// Why the registry is empty, when it couldn't be read.
+    pub registry_error: Option<String>,
+    /// Unit states for the Directory: `None` until first read.
+    pub units: Option<Result<std::collections::BTreeMap<String, crate::tendlink::Unit>, String>>,
+    /// The app the Directory panes show.
+    pub app_selected: Option<String>,
+    /// This machine's name, to tell local apps from ones launched over ssh.
+    pub host: String,
 }
 
 fn today() -> NaiveDate {
@@ -195,6 +206,7 @@ impl AppState {
     pub fn shown_rows(&self) -> impl Iterator<Item = &Row> {
         self.rows
             .iter()
+            .filter(|r| r.item.planning.tend.on_plan())
             .filter(|r| !self.forge_hidden(&r.item.forge))
             .filter(|r| !self.area_hidden(r.item.area()))
     }
@@ -517,6 +529,8 @@ pub enum Msg {
     },
     /// A plan write finished; see `App::plan_write`.
     Planned(Result<String>),
+    /// The registered apps' systemd units, for the Directory.
+    Units(Result<std::collections::BTreeMap<String, crate::tendlink::Unit>, String>),
 }
 
 pub struct App {
@@ -606,6 +620,8 @@ impl App {
                 );
             }
         }
+        let (registry, registry_error) = crate::tendlink::load_registry();
+        info!(apps = registry.apps.len(), types = registry.types.len(), error = ?registry_error, "tend registry loaded (empty when missing: Lists types and the Directory are then empty)");
         let state = AppState {
             forges: forges.iter().map(|f| ForgeState::new(f.name())).collect(),
             rows: vec![],
@@ -632,6 +648,11 @@ impl App {
             keys,
             grabbed: vec![],
             plan_day: Local::now().date_naive(),
+            registry,
+            registry_error,
+            units: None,
+            app_selected: None,
+            host: crate::tendlink::hostname(),
         };
         let mut app = App {
             state,
@@ -697,6 +718,7 @@ impl App {
 
     pub fn refresh(&mut self) {
         self.last_refresh = Instant::now();
+        self.refresh_units();
         // Give failed comment fetches another go; good ones refresh when their item changes.
         self.state.comments.retain(|_, c| c.result.is_ok());
         for i in 0..self.forges.len() {
@@ -1252,6 +1274,12 @@ impl App {
                 }
                 self.refresh_tracking();
                 self.load_day();
+            }
+            Msg::Units(result) => {
+                if let Err(e) = &result {
+                    warn!(error = %e, "unit states unavailable");
+                }
+                self.state.units = Some(result);
             }
             Msg::Planned(result) => {
                 self.writes_pending = self.writes_pending.saturating_sub(1);

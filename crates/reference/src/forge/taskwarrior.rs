@@ -121,6 +121,7 @@ pub fn task_item(task: Task) -> WorkItem {
                 .filter_map(|a| Link::from_annotation(&a.description))
                 .collect(),
             fields,
+            tend: crate::tendlink::Info::from_uda(&task.tend),
         },
     }
 }

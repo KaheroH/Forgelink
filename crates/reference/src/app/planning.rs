@@ -104,7 +104,7 @@ impl App {
         }
     }
 
-    fn item(&self, key: &str) -> Option<&WorkItem> {
+    pub(super) fn item(&self, key: &str) -> Option<&WorkItem> {
         self.state
             .rows
             .iter()

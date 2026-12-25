@@ -20,6 +20,7 @@ mod plan;
 mod review;
 mod sort;
 mod store;
+mod tendlink;
 mod trace;
 mod tracker;
 mod ui;

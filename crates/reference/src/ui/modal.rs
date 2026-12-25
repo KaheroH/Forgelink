@@ -33,6 +33,12 @@ pub enum Modal {
         index: usize,
     },
     Help,
+    /// Choose a type for inbox note `key`: `(type, label)`, `None` being a plain task.
+    TypePicker {
+        key: String,
+        options: Vec<(Option<String>, String)>,
+        index: usize,
+    },
     /// The parent of task `from` (or `from` itself, when it has none), keyed by URL.
     Parent {
         item: String,
@@ -52,6 +58,8 @@ pub enum InputPurpose {
     Estimate,
     /// A link for the selected task: a URL, then a title.
     Link,
+    /// A note for the inbox.
+    Jot,
 }
 
 impl Modal {
@@ -63,6 +71,19 @@ impl Modal {
     pub fn handle(self, key: KeyEvent, state: &mut AppState) -> (Option<Modal>, Option<Command>) {
         match self {
             Modal::Help => (None, None),
+            Modal::TypePicker { key: item, options, index } => {
+                let len = options.len();
+                match (key.code, state.keys.action(&key)) {
+                    (_, Some(Action::Down)) => (Some(Modal::TypePicker { key: item, options, index: (index + 1) % len }), None),
+                    (_, Some(Action::Up)) => (Some(Modal::TypePicker { key: item, options, index: (index + len - 1) % len }), None),
+                    (KeyCode::Enter, _) | (_, Some(Action::Select)) => {
+                        let ty = options[index].0.clone();
+                        (None, Some(Command::TriageTo(item, ty)))
+                    }
+                    (KeyCode::Esc, _) | (_, Some(Action::Quit)) => (None, None),
+                    _ => (Some(Modal::TypePicker { key: item, options, index }), None),
+                }
+            }
             Modal::Parent { item, from } => match key.code {
                 KeyCode::Esc => (None, None),
                 // A plain task's key isn't a web page; the popup says so and stays put.
@@ -152,6 +173,7 @@ impl Modal {
                     InputPurpose::Link => {
                         format!(" Link {what} to: a URL, then a title if you like ")
                     }
+                    InputPurpose::Jot => " Jot into the inbox (triage it later with m) ".to_string(),
                     InputPurpose::Estimate => {
                         let default = format_estimate(state.plan.default_estimate());
                         let now = state
@@ -185,6 +207,27 @@ impl Modal {
                             .title(" Confirm ")
                             .border_style(theme::warn()),
                     ),
+                    rect,
+                );
+            }
+            Modal::TypePicker { key, options, index } => {
+                let title = state
+                    .rows
+                    .iter()
+                    .find(|r| r.item.key() == key)
+                    .map_or(" Triage as… ".to_string(), |r| format!(" Triage \"{}\" as… ", r.item.title));
+                let lines: Vec<Line> = options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, label))| {
+                        let style = if i == *index { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                        Line::styled(label.clone(), style)
+                    })
+                    .collect();
+                let rect = centered(area, 60, lines.len() as u16 + 2);
+                frame.render_widget(Clear, rect);
+                frame.render_widget(
+                    Paragraph::new(lines).block(Block::bordered().title(title).border_style(theme::focus())),
                     rect,
                 );
             }
@@ -273,6 +316,7 @@ fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
         InputPurpose::Annotate => Some(Command::Note(text.to_string())),
         InputPurpose::ReviewUntil => Some(Command::ReviewUntil(text.to_string())),
         InputPurpose::Link => Some(Command::SaveLink(text.to_string())),
+        InputPurpose::Jot => Some(Command::JotSave(text.to_string())),
         InputPurpose::Filter | InputPurpose::Schedule | InputPurpose::Estimate => None,
     }
 }

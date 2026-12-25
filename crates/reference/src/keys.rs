@@ -91,6 +91,16 @@ pub enum Action {
     AddLink,
     /// Open or close the flow view: forgelink's own components, their logs and traces.
     ToggleFlow,
+    /// Inbox: make the selected note a typed list item or a plain task.
+    Triage,
+    /// Make the selected list item a task, so the dispatcher acts on it.
+    Promote,
+    /// Run a tend task's action again (after it failed, say).
+    Retry,
+    /// Directory: open the selected app, over ssh when it runs elsewhere.
+    Launch,
+    /// Jot a note into the inbox.
+    Jot,
 }
 
 impl Action {
@@ -170,6 +180,11 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::Delete, &["D"]),
     (Action::AddLink, &["L"]),
     (Action::ToggleFlow, &["F"]),
+    (Action::Triage, &["m"]),
+    (Action::Promote, &["+"]),
+    (Action::Retry, &["!"]),
+    (Action::Launch, &["l"]),
+    (Action::Jot, &["w"]),
 ];
 
 /// One key, as the keymap compares them: Shift is folded into the character (`H`, not S-h),

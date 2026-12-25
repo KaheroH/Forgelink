@@ -12,6 +12,7 @@
 
 mod editor;
 mod keys;
+mod launch;
 pub mod layout;
 mod modal;
 mod panes;
@@ -127,6 +128,21 @@ pub enum Command {
     CycleView(isize),
     /// Open the full-screen flow view.
     ToggleFlow,
+    /// Pick a type for the selected inbox note.
+    TriageSelected,
+    /// Pick a type for this inbox note.
+    Triage(String),
+    /// The type picked for a note (`None`: a plain task).
+    TriageTo(String, Option<String>),
+    Promote,
+    Retry,
+    /// Ask for a note to jot into the inbox.
+    Jot,
+    JotSave(String),
+    /// Show this app in the Directory panes.
+    SelectApp(String),
+    /// Open this app's interface, handing it the terminal.
+    Launch(String),
 }
 
 /// Where a pane chosen in the picker goes.
@@ -358,6 +374,53 @@ impl Ui {
 
     /// Edit the selected task's area fields as `key: value` lines in `$EDITOR`. A file with a
     /// mistake is refused whole, with the line named, so nothing half-applies.
+    /// The type picker for an inbox note: each listable type, then "plain task".
+    fn triage_picker(&mut self, app: &mut App, key: String) {
+        let is_inbox = app
+            .state
+            .rows
+            .iter()
+            .find(|r| r.item.key() == key)
+            .is_some_and(|r| r.item.planning.tend.stage == Some(tend::Stage::Inbox));
+        if !is_inbox {
+            app.state.notify("m triages inbox notes; this isn't one", true);
+            return;
+        }
+        let mut options: Vec<(Option<String>, String)> = app
+            .state
+            .registry
+            .listable()
+            .map(|(name, t)| {
+                let area = t.area.clone().unwrap_or_default();
+                let about = if t.description.is_empty() { String::new() } else { format!(" – {}", t.description) };
+                (Some(name.clone()), format!("{name} ({area}){about}"))
+            })
+            .collect();
+        options.push((None, "plain task".into()));
+        self.modal = Some(Modal::TypePicker { key, options, index: 0 });
+    }
+
+    /// Hand the terminal to the app, as with `$EDITOR`, and refresh when it exits.
+    fn launch(&mut self, app: &mut App, terminal: &mut DefaultTerminal, name: &str) -> Result<()> {
+        let Some(def) = app.state.registry.apps.get(name) else {
+            app.state.notify(format!("{name} isn't in the registry"), true);
+            return Ok(());
+        };
+        let Some(argv) = crate::tendlink::launch_argv(def, &app.state.host) else {
+            app.state.notify(format!("{name} is headless: it has no interface to open"), true);
+            return Ok(());
+        };
+        let status = launch::run(terminal, &argv)?;
+        if status.success() {
+            app.state.notify(format!("Back from {name}"), false);
+        } else {
+            app.state.notify(format!("{name} exited {status}"), true);
+        }
+        // Whatever the app changed (a task it made, a unit it restarted) shows straight away.
+        app.refresh();
+        Ok(())
+    }
+
     fn edit_fields(&mut self, app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
         let Some(row) = app.state.selected_row() else {
             app.state.notify("Nothing selected", true);
@@ -626,6 +689,27 @@ impl Ui {
                 app.state.set_area_filter(None);
             }
             Command::Help => self.modal = Some(Modal::Help),
+            Command::TriageSelected => {
+                if let Some(key) = selected_key(app) {
+                    self.triage_picker(app, key);
+                }
+            }
+            Command::Triage(key) => self.triage_picker(app, key),
+            Command::TriageTo(key, ty) => app.triage(&key, ty),
+            Command::Promote => {
+                if let Some(key) = selected_key(app) {
+                    app.promote(&key)
+                }
+            }
+            Command::Retry => {
+                if let Some(key) = selected_key(app) {
+                    app.retry(&key)
+                }
+            }
+            Command::Jot => self.modal = Some(Modal::input(InputPurpose::Jot, String::new())),
+            Command::JotSave(text) => app.jot(&text),
+            Command::SelectApp(name) => app.state.app_selected = Some(name),
+            Command::Launch(name) => self.launch(app, terminal, &name)?,
             Command::ShowParent => match app.state.selected_row() {
                 Some(row) => {
                     let from = row.item.key().to_string();

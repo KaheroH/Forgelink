@@ -188,6 +188,8 @@ pub struct Planning {
     pub links: Vec<Link>,
     /// The area's own fields (a book's pages, a painting's medium, …), edited with `f`.
     pub fields: crate::fields::AreaData,
+    /// Where it stands in tend: inbox, list item or task, its type and its action's state.
+    pub tend: crate::tendlink::Info,
 }
 
 /// A link saved on a task, kept as a Taskwarrior annotation `link: <url> <title>`. The prefix

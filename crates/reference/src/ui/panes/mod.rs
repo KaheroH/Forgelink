@@ -8,13 +8,17 @@ mod areas;
 mod backlog;
 mod day;
 mod detail;
+mod directory;
 mod done;
 pub(crate) use detail::{chunk_lines, link_lines};
 mod epics;
 mod forges;
+mod inbox;
 mod items;
+mod lists;
 mod log;
 mod planning;
+mod tendapp;
 mod week;
 
 use ratatui::{
@@ -112,6 +116,26 @@ pub const REGISTRY: &[PaneKind] = &[
         name: "done",
         about: "What was finished each day, newest first, with per-area counts",
         make: || Box::new(done::Done::default()),
+    },
+    PaneKind {
+        name: "inbox",
+        about: "Notes jotted down and not yet triaged; m makes one a list item or a task",
+        make: || Box::new(inbox::Inbox::default()),
+    },
+    PaneKind {
+        name: "lists",
+        about: "Things to watch, hear and read, by type; + promotes, ! retries",
+        make: || Box::new(lists::Lists::default()),
+    },
+    PaneKind {
+        name: "directory",
+        about: "tend's apps with unit health, types and open tasks; l opens one",
+        make: || Box::new(directory::Directory::default()),
+    },
+    PaneKind {
+        name: "app",
+        about: "The Directory's selected app: units, timers and task types",
+        make: || Box::new(tendapp::TendApp::default()),
     },
 ];
 

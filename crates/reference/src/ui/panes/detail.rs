@@ -88,6 +88,28 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
     if let Some(estimate) = item.planning.estimate {
         lines.push(field("estimate", format_estimate(estimate)));
     }
+    let tend = &item.planning.tend;
+    if tend.is_tend() {
+        if let Some(ty) = &tend.ty {
+            let app = state.registry.types.get(ty).map(|t| t.app.as_str()).unwrap_or("not in the registry");
+            lines.push(field("type", format!("{ty} ({app})")));
+        }
+        if let Some(stage) = tend.stage {
+            lines.push(field("stage", stage.to_string()));
+        }
+        if let Some(st) = tend.state {
+            lines.push(field("action", st.to_string()));
+        }
+        if !tend.status.is_empty() {
+            lines.push(field("status", tend.status.clone()));
+        }
+        if !tend.reference.is_empty() {
+            lines.push(field("ref", tend.reference.clone()));
+        }
+        if !tend.file.is_empty() {
+            lines.push(field("file", tend.file.clone()));
+        }
+    }
     let area = item.area();
     if area != crate::area::CODING {
         lines.push(field("area", area.to_string()));

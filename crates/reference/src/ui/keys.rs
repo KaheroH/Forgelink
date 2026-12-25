@@ -138,6 +138,20 @@ const HELP: &[(&[Action], &str)] = &[
         &[Action::ToggleFlow],
         "flow view: components, logs, traces (Esc or q closes)",
     ),
+    (&[Action::Jot], "jot a note into the inbox"),
+    (
+        &[Action::Triage],
+        "inbox: make the note a list item of a type, or a plain task",
+    ),
+    (
+        &[Action::Promote],
+        "lists: promote the item to a task (its type's action runs on htpc)",
+    ),
+    (&[Action::Retry], "run a tend task's action again"),
+    (
+        &[Action::Launch],
+        "directory: open the app (over ssh when it runs elsewhere)",
+    ),
     (&[Action::Quit], "quit (^c too)"),
 ];
 
@@ -220,6 +234,10 @@ pub fn global(action: Action) -> Option<Command> {
         Action::Delete => Command::Delete,
         Action::AddLink => Command::AddLink,
         Action::ToggleFlow => Command::ToggleFlow,
+        Action::Triage => Command::TriageSelected,
+        Action::Promote => Command::Promote,
+        Action::Retry => Command::Retry,
+        Action::Jot => Command::Jot,
         _ => return None,
     })
 }

@@ -73,6 +73,9 @@ pub struct Task {
     /// Per-area fields (`author`, `page`, `medium`, …); see `fields`.
     #[serde(flatten)]
     pub uda: crate::fields::Uda,
+    /// tend's UDAs (`tend_type`, `tend_stage`, …); see `tendlink`.
+    #[serde(flatten)]
+    pub tend: crate::tendlink::Uda,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -373,6 +376,7 @@ impl Taskwarrior {
         crate::trace::tag(&mut cmd);
         cmd.args(OVERRIDES)
             .args(crate::fields::Uda::OVERRIDES)
+            .args(crate::tendlink::OVERRIDES)
             .args(args)
             .kill_on_drop(true);
         cmd.stdin(if stdin.is_some() {
