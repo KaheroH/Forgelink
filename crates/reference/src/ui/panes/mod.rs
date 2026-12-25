@@ -21,7 +21,7 @@ use ratatui::{
     layout::Rect,
     style::Modifier,
     text::Span,
-    widgets::{Cell, Row},
+    widgets::{Cell, Row, TableState},
 };
 
 use super::{Command, theme};
@@ -182,6 +182,28 @@ fn header<K: SortKey>(columns: &[(&'static str, Option<K>)], sort: Sort<K>) -> R
         };
         Cell::from(Span::styled(text, style))
     }))
+}
+
+/// Sets a table's first visible row so the selection keeps `flowmap::scroll::SCROLL_PADDING`
+/// rows above and below it. Ratatui then leaves the offset alone, since the selection is already
+/// in view. `height` is the table's area, `header` whether a header row takes one line of it.
+fn table_scroll(table: &mut TableState, len: usize, height: u16, header: bool) {
+    let rows = usize::from(height).saturating_sub(usize::from(header));
+    let Some(cursor) = table.selected() else {
+        return;
+    };
+    let offset = flowmap::scroll::offset(table.offset(), cursor, len, rows);
+    if offset != table.offset() {
+        tracing::trace!(
+            cursor,
+            len,
+            rows,
+            from = table.offset(),
+            to = offset,
+            "scrolled table to keep its margin"
+        );
+    }
+    *table.offset_mut() = offset;
 }
 
 /// Shared scrolling for text panes.

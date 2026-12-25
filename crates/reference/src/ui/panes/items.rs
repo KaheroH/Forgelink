@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Cell, Row as TableRow, Table, TableState},
 };
 
-use super::{Hint, Pane, TABLE_HINTS, ago, header, table_key};
+use super::{Hint, Pane, TABLE_HINTS, ago, header, table_key, table_scroll};
 use crate::app::{AppState, Deferred};
 use crate::keys::Action;
 use crate::plan::{self, Progress};
@@ -206,10 +206,12 @@ impl Pane for Items {
             .as_deref()
             .and_then(|k| visible.iter().position(|r| r.item.key() == k));
         self.table.select(selected);
+        let headers = self.headers.unwrap_or(state.headers);
+        table_scroll(&mut self.table, visible.len(), area.height, headers);
 
         let mut table = Table::new(rows, widths)
             .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
-        if self.headers.unwrap_or(state.headers) {
+        if headers {
             table = table.header(header(&columns, sort));
         }
         frame.render_stateful_widget(table, area, &mut self.table);

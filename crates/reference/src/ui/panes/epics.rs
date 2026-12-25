@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Cell, Paragraph, Row as TableRow, Table, TableState, Wrap},
 };
 
-use super::{Hint, Pane, TABLE_HINTS, ago, header, table_key};
+use super::{Hint, Pane, TABLE_HINTS, ago, header, table_key, table_scroll};
 use crate::app::AppState;
 use crate::keys::Action;
 use crate::model::Epic;
@@ -202,15 +202,17 @@ impl Pane for Epics {
             TableRow::new(cells)
         });
         self.table.select(Some(at));
+        let headers = self.headers.unwrap_or(state.headers);
         let mut table = Table::new(rows, widths)
             .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
-        if self.headers.unwrap_or(state.headers) {
+        if headers {
             table = table.header(header(&columns, sort));
         }
 
         let [errors_area, list] =
             Layout::vertical([Constraint::Length(errors.len() as u16), Constraint::Fill(1)])
                 .areas(list);
+        table_scroll(&mut self.table, epics.len(), list.height, headers);
         frame.render_widget(Paragraph::new(errors), errors_area);
         frame.render_stateful_widget(table, list, &mut self.table);
 

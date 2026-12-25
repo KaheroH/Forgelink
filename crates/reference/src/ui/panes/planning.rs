@@ -125,13 +125,13 @@ impl Cursor {
             let highlighted = std::mem::take(&mut listing.lines[line]);
             listing.lines[line] =
                 highlighted.patch_style(Style::new().add_modifier(Modifier::REVERSED));
-            // Scroll just enough to keep the highlighted line in view.
-            let line = line as u16;
-            if line < self.offset {
-                self.offset = line;
-            } else if line >= self.offset + area.height {
-                self.offset = line + 1 - area.height;
-            }
+            // Keep 10 lines (headings count) above and below the highlight, like `scrolloff`.
+            self.offset = flowmap::scroll::offset(
+                self.offset.into(),
+                line,
+                listing.lines.len(),
+                area.height.into(),
+            ) as u16;
         }
         let max = (listing.lines.len() as u16).saturating_sub(area.height);
         self.offset = self.offset.min(max);
