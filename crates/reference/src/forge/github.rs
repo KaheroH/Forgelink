@@ -3,7 +3,6 @@
 //! Lists come from the search API, which covers every repo I can see. Set `host` for GitHub
 //! Enterprise; it defaults to github.com.
 
-use tracing::instrument;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -11,6 +10,7 @@ use futures::{StreamExt, stream};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::sync::OnceCell;
+use tracing::instrument;
 
 use super::http::{Api, base_url};
 use super::{COMMENTS, Forge, ForgeAction};
@@ -323,7 +323,7 @@ impl Forge for GitHub {
         let n = item.remote.number;
         let is_pr = item.kind == ItemKind::MergeRequest;
         match action {
-            ForgeAction::MarkDone => bail!(
+            ForgeAction::MarkDone { .. } => bail!(
                 "only tasks are marked done – close {} on GitHub",
                 item.reference
             ),

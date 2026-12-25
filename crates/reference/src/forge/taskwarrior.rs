@@ -149,9 +149,16 @@ impl Forge for TaskSource {
         let uuid = Self::uuid(item)?;
         match action {
             // `App::perform` stops tracking first if this is the active task.
-            ForgeAction::MarkDone => {
+            // The note goes on first, in the same job, so two `task` calls never race on it.
+            ForgeAction::MarkDone { note } => {
+                if let Some(note) = note {
+                    self.tw.annotate(uuid, note).await?;
+                }
                 self.tw.done(uuid).await?;
-                Ok(format!("Done: {}", item.title))
+                Ok(match note {
+                    Some(_) => format!("Done, with a note: {}", item.title),
+                    None => format!("Done: {}", item.title),
+                })
             }
             // A comment on a task is an annotation: the same note, minus the forge.
             ForgeAction::Comment(body) => {

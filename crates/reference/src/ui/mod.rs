@@ -291,6 +291,51 @@ impl Ui {
         Ok(())
     }
 
+    /// `d`. A cooking attempt (an unfinished chunk of a dish) asks for a tasting note first;
+    /// everything else is finished straight away.
+    fn mark_done(&mut self, app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
+        let attempt = app
+            .state
+            .selected_row()
+            .map(|r| r.item.clone())
+            .filter(|i| {
+                i.area() == "cooking"
+                    && i.planning.parent.is_some()
+                    && i.task_uuid().is_some()
+                    && !i.is_done()
+            });
+        let Some(attempt) = attempt else {
+            app.perform(ForgeAction::MarkDone { note: None });
+            return Ok(());
+        };
+        let dish = attempt
+            .planning
+            .parent
+            .as_deref()
+            .and_then(|p| app.state.rows.iter().find(|r| r.item.key() == p))
+            .map_or_else(|| attempt.title.clone(), |r| r.item.title.clone());
+        let header = format!(
+            "Tasting note for {dish}: what you changed, how it tasted.
+                  Leave it empty to finish without a note. Exit with an error (:cq in vim) to keep
+                  the attempt open."
+        );
+        match editor::edit_note(terminal, &header)? {
+            editor::Note::BackedOut => {
+                tracing::info!(task = %attempt.reference, "tasting note backed out, so the attempt stays open");
+                app.state.notify("Attempt left open", false);
+            }
+            editor::Note::Empty => {
+                tracing::info!(task = %attempt.reference, "attempt finished without a tasting note");
+                app.perform(ForgeAction::MarkDone { note: None });
+            }
+            editor::Note::Text(note) => {
+                tracing::info!(task = %attempt.reference, chars = note.len(), "attempt finished with a tasting note");
+                app.perform(ForgeAction::MarkDone { note: Some(note) });
+            }
+        }
+        Ok(())
+    }
+
     /// Edit the selected task's area fields as `key: value` lines in `$EDITOR`. A file with a
     /// mistake is refused whole, with the line named, so nothing half-applies.
     fn edit_fields(&mut self, app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
@@ -541,7 +586,7 @@ impl Ui {
             Command::Approve => self.confirm(&app.state, "Approve", ForgeAction::Approve),
             Command::Unapprove => self.confirm(&app.state, "Unapprove", ForgeAction::Unapprove),
             Command::Merge => self.confirm(&app.state, "Merge", ForgeAction::Merge),
-            Command::MarkDone => app.perform(ForgeAction::MarkDone),
+            Command::MarkDone => self.mark_done(app, terminal)?,
             Command::Perform(action) => app.perform(action),
             Command::Filter => {
                 self.modal = Some(Modal::input(InputPurpose::Filter, app.state.filter.clone()))

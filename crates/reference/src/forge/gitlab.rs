@@ -3,7 +3,6 @@
 //! One page of 100 per list is fetched; if you are assigned more than 100 open issues, the
 //! TUI is the least of your problems.
 
-use tracing::instrument;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -11,6 +10,7 @@ use futures::{StreamExt, stream};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
+use tracing::instrument;
 
 use super::http::{Api, base_url};
 use super::{COMMENTS, Forge, ForgeAction};
@@ -152,7 +152,12 @@ impl GitLab {
             web: base_url(host),
             // GitLab takes both personal access tokens and OAuth tokens as `Bearer`; the
             // `PRIVATE-TOKEN` header only works for the former.
-            api: Api::new(format!("{}/api/v4", base_url(host)), &cfg.token_cmd, &[], "gitlab")?,
+            api: Api::new(
+                format!("{}/api/v4", base_url(host)),
+                &cfg.token_cmd,
+                &[],
+                "gitlab",
+            )?,
             me: OnceCell::new(),
             epic_groups: cfg.epic_groups.clone(),
         })
@@ -361,7 +366,7 @@ impl Forge for GitLab {
         );
         let is_mr = item.kind == ItemKind::MergeRequest;
         match action {
-            ForgeAction::MarkDone => bail!(
+            ForgeAction::MarkDone { .. } => bail!(
                 "only tasks are marked done – close {} on GitLab",
                 item.reference
             ),

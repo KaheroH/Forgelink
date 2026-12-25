@@ -896,7 +896,7 @@ impl App {
         self.state.notify(format!("{}…", action.verb()), false);
         // Finishing the task being tracked stops the clock first. The Timewarrior hook would do
         // that on its own, but direct mode has nothing watching `task done`.
-        let stop_first = matches!(action, ForgeAction::MarkDone)
+        let stop_first = matches!(action, ForgeAction::MarkDone { .. })
             && item.task_uuid().is_some()
             && self.state.is_tracking(&item);
         let tracker = self.tracker.clone();
