@@ -22,7 +22,6 @@ use crate::model::*;
 
 pub struct GitHub {
     name: String,
-    web: String,
     api: Api,
     me: OnceCell<String>,
 }
@@ -116,15 +115,13 @@ struct IssueComment {
 
 impl GitHub {
     pub fn new(cfg: &ForgeConfig) -> Result<Self> {
-        let (api, web) = match cfg.host.as_deref() {
-            None | Some("github.com") => {
-                ("https://api.github.com".into(), "https://github.com".into())
-            }
-            Some(host) => (format!("{}/api/v3", base_url(host)), base_url(host)),
+        // Item links come from the API's own `html_url`, so only the API base is needed.
+        let api = match cfg.host.as_deref() {
+            None | Some("github.com") => "https://api.github.com".into(),
+            Some(host) => format!("{}/api/v3", base_url(host)),
         };
         Ok(GitHub {
             name: cfg.name.clone(),
-            web,
             api: Api::new(api, &cfg.token_cmd, HEADERS, "github")?,
             me: OnceCell::new(),
         })
