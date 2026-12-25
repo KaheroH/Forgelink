@@ -1,6 +1,6 @@
 # forgelink
 
-A TUI that pulls my issues and merge requests from git forges, shows each as a task with its status and a suggested next step, and starts Taskwarrior/Timewarrior tracking on whatever I pick. Tasks from the rest of life (reading, painting, cooking, writing) sit alongside them in areas of their own.
+A TUI that pulls my issues and merge requests from git forges, shows each as a task with its status, and starts Taskwarrior/Timewarrior tracking on whatever I pick. Tasks from the rest of life (reading, painting, cooking, writing) sit alongside them in areas of their own.
 
 ## Layout
 
@@ -17,7 +17,7 @@ The two apps share nothing, so `mine` can make different choices everywhere (cra
 
 ```sh
 cargo ref            # the reference TUI
-cargo ref list       # print items and next steps, no TUI – good for checking tokens
+cargo ref list       # print items, no TUI – good for checking tokens
 cargo mine           # mine
 nix run .#reference  # or .#mine / .#life
 ```
@@ -88,7 +88,7 @@ Timewarrior is the truth about time. The footer timer is its open interval, and 
 
 How does an interval know which item it belongs to? By tag. Whenever forgelink starts tracking, it makes sure the interval carries the item's reference (`infra!412`) as a tag of its own, which survives the title changing on the forge and is short enough to type: `timew track 9:00 - 10:30 infra!412`. Intervals from before that tag existed still count, because their description tag starts with the reference. Plain tasks are matched by their description, since `task 4` shifts as other tasks complete. When no tag names an item, the running interval is pinned on Taskwarrior's active task instead.
 
-Plain tasks show up in the list as well, marked `TSK`: every pending or waiting task forgelink didn't create. They work like any item, so `s` tracks one and `a` annotates it. `c` also annotates, through `$EDITOR`, and `d` runs `task done` (stopping the clock first if it's the tracked task). Their annotations appear as comments in the detail pane. Their next step comes from the due date, and `priority:H/M/L` ranks like the `Priority::` labels. Under the hood Taskwarrior is just another `Forge` (`forge/taskwarrior.rs`), which is why none of the UI needed to know about it.
+Plain tasks show up in the list as well, marked `TSK`: every pending or waiting task forgelink didn't create. They work like any item, so `s` tracks one and `a` annotates it. `c` also annotates, through `$EDITOR`, and `d` runs `task done` (stopping the clock first if it's the tracked task). Their annotations appear as comments in the detail pane. `priority:H/M/L` ranks like the `Priority::` labels. Under the hood Taskwarrior is just another `Forge` (`forge/taskwarrior.rs`), which is why none of the UI needed to know about it.
 
 Annotations (`a`) go on the task and, if it is the item being tracked, on the running interval too. The Log view combines both for any day: intervals, totals per item and the notes written that day.
 
@@ -223,7 +223,7 @@ forgelink logs to `~/.local/state/forgelink/forgelink.log`, never the terminal. 
 
 ## Priority and sorting
 
-Items and epics sort by one key at a time, and the remaining keys break ties: sorting by priority still puts the most urgent of two High items first. Items sort by priority, urgency, due, updated or project. Epics sort by yours, priority, due, progress or updated. The items sort is shared by every items pane, because the selection follows display order. Each epics pane keeps its own.
+Items and epics sort by one key at a time, and the remaining keys break ties: sorting by priority still puts the sooner due of two High items first. Items sort by priority, due, updated or project, and start on updated. Epics sort by yours, priority, due, progress or updated. The items sort is shared by every items pane, because the selection follows display order. Each epics pane keeps its own.
 
 Priority comes from labels, through the `[priority]` table in the config. Without one, `Priority::Critical/High/Medium/Low` rank 4 to 1, and anything else counts as unprioritised. Unprioritised items sort last in either direction.
 

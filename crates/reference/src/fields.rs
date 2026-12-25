@@ -590,7 +590,6 @@ mod tests {
             item.planning.completed = done.map(|d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap());
             Row {
                 item,
-                steps: vec![],
                 priority: None,
             }
         };

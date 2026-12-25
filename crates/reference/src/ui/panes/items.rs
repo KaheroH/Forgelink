@@ -95,8 +95,8 @@ impl Pane for Items {
             sort.key == ItemSort::Due || visible.iter().any(|r| r.item.due_date.is_some());
         let show_updated = sort.key == ItemSort::Updated;
         let progress = plan::progress(&state.rows);
-        // On a narrow pane (a phone), titles keep the room: chunks and the next step stay in the
-        // detail pane instead.
+        // On a narrow pane (a phone), titles keep the room: chunks stay in the detail pane
+        // instead.
         let narrow = area.width < 80;
         let show_chunks = !narrow && visible.iter().any(|r| progress.contains_key(r.item.key()));
         let area_progress: Vec<Option<String>> = visible
@@ -144,10 +144,6 @@ impl Pane for Items {
             columns.push(("updated", Some(ItemSort::Updated)));
             widths.push(Constraint::Length(9));
         }
-        if !narrow {
-            columns.push(("next step", Some(ItemSort::Urgency)));
-            widths.push(Constraint::Fill(2));
-        }
 
         let today = chrono::Local::now().date_naive();
         let rows = visible
@@ -155,7 +151,6 @@ impl Pane for Items {
             .zip(&area_progress)
             .map(|(row, area_progress)| {
                 let item = &row.item;
-                let next = &row.steps[0];
                 let marker = if state.is_tracking(item) {
                     Span::styled("⏱", theme::tracking())
                 } else {
@@ -196,12 +191,6 @@ impl Pane for Items {
                 }
                 if show_updated {
                     cells.push(Cell::from(Span::styled(ago(item.updated_at), theme::dim())));
-                }
-                if !narrow {
-                    cells.push(Cell::from(Span::styled(
-                        next.label.clone(),
-                        theme::urgency(next.urgency),
-                    )));
                 }
                 TableRow::new(cells)
             });

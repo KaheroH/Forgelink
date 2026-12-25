@@ -2,7 +2,7 @@
 //! Timewarrior.
 //!
 //! Layers, from the bottom up – each only knows about the ones below it:
-//!   model, next_steps, sort, review   plain data and pure rules
+//!   model, sort, review, plan         plain data and pure rules
 //!   forge, tracker, store             I/O: HTTP APIs, the task/timew CLIs, the state file
 //!   app                               state + background jobs, no drawing
 //!   ui                                views, panes, keys
@@ -15,7 +15,6 @@ mod fields;
 mod forge;
 mod keys;
 mod model;
-mod next_steps;
 mod plan;
 mod review;
 mod sort;
@@ -45,7 +44,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Print items and their next steps without the TUI. Good for checking tokens.
+    /// Print items without the TUI. Good for checking tokens.
     List,
     /// Show the config path, or create it from the example with --init.
     Config {
@@ -127,13 +126,11 @@ async fn list(cfg: &config::Config) -> Result<()> {
                 let items = model::merge_duplicates(items);
                 println!("{} – {} items", fc.name, items.len());
                 for item in items {
-                    let steps = next_steps::suggest(&item);
                     println!(
-                        "  {:<4}{:<28} {:<60.60}  → {}",
+                        "  {:<4}{:<28} {:.60}",
                         item.kind.badge(),
                         item.reference,
                         item.title,
-                        steps[0].label
                     );
                 }
             }

@@ -1,7 +1,7 @@
 //! Planning rules: which day each task sits on, how full each day is, what is still waiting to be
 //! planned, and where a moved task ends up.
 //!
-//! Like `sort` and `next_steps`, everything here is a pure function over rows, so the rules are
+//! Like `sort`, everything here is a pure function over rows, so the rules are
 //! tested without Taskwarrior or a terminal. Panes draw a `Plan`; the moves (`shift`, `place`,
 //! `reorder`) return the values to write and leave the writing to the app.
 //!
@@ -507,7 +507,6 @@ mod tests {
         item.reference = key.into();
         Row {
             item,
-            steps: vec![],
             priority: None,
         }
     }

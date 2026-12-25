@@ -364,26 +364,6 @@ impl Pane for Detail {
         }
 
         lines.push(Line::default());
-        lines.push(Line::styled(
-            "Next steps",
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
-        for step in &row.steps {
-            let key = step
-                .hint
-                .action()
-                .map(|a| state.keys.label(a))
-                .filter(|label| !label.is_empty())
-                .map(|label| format!(" [{label}]"))
-                .unwrap_or_default();
-            lines.push(Line::from(vec![
-                Span::styled("→ ", theme::urgency(step.urgency)),
-                Span::raw(step.label.clone()),
-                Span::styled(key, theme::dim()),
-            ]));
-        }
-
-        lines.push(Line::default());
         if state.time_mode != TimeMode::Off {
             let mut time = vec![
                 Span::styled(format!("{:<10}", "time"), theme::dim()),

@@ -1,8 +1,8 @@
 //! Ordering rules for items and epics: priority from labels, and the sort modes the panes cycle.
 //!
-//! Like `next_steps`, everything here is a pure function, so the rules are tested without a
+//! Like `plan`, everything here is a pure function, so the rules are tested without a
 //! terminal. A sort is a primary key plus a direction; ties fall through to the remaining keys in
-//! their natural direction, so "by priority" still puts the most urgent of equal priority first.
+//! their natural direction, so "by priority" puts the sooner due of two equal priorities first.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -11,7 +11,6 @@ use serde::Deserialize;
 
 use crate::app::Row;
 use crate::model::Epic;
-use crate::next_steps;
 
 /// Label → rank, higher first. Matching ignores case.
 #[derive(Debug, Clone, Deserialize)]
@@ -132,8 +131,6 @@ fn by<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> Ordering {
 pub enum ItemSort {
     /// Highest priority first.
     Priority,
-    /// Most pressing next step first. The historical default.
-    Urgency,
     /// Soonest due date first.
     Due,
     /// Most recently updated first.
@@ -145,7 +142,6 @@ pub enum ItemSort {
 impl SortKey for ItemSort {
     const ALL: &'static [Self] = &[
         ItemSort::Priority,
-        ItemSort::Urgency,
         ItemSort::Due,
         ItemSort::Updated,
         ItemSort::Project,
@@ -154,7 +150,6 @@ impl SortKey for ItemSort {
     fn name(self) -> &'static str {
         match self {
             ItemSort::Priority => "priority",
-            ItemSort::Urgency => "urgency",
             ItemSort::Due => "due",
             ItemSort::Updated => "updated",
             ItemSort::Project => "project",
@@ -188,11 +183,6 @@ pub fn compare_rows(a: &Row, b: &Row, sort: Sort<ItemSort>, by_type: bool) -> Or
             ItemSort::Priority => by(
                 a.priority.as_ref().map(|p| p.rank),
                 b.priority.as_ref().map(|p| p.rank),
-                !reversed,
-            ),
-            ItemSort::Urgency => by(
-                Some(next_steps::urgency(&a.steps)),
-                Some(next_steps::urgency(&b.steps)),
                 !reversed,
             ),
             ItemSort::Due => by(a.item.due_date, b.item.due_date, reversed),
@@ -282,14 +272,12 @@ pub fn compare_epics(a: &EpicRow, b: &EpicRow, sort: Sort<EpicSort>) -> Ordering
 mod tests {
     use super::*;
     use crate::model::sample;
-    use crate::next_steps::suggest;
 
     fn row(url: &str, labels: &[&str], due: Option<&str>) -> Row {
         let mut item = sample(url);
         item.labels = labels.iter().map(|l| l.to_string()).collect();
         item.due_date = due.map(|d| d.parse().unwrap());
         Row {
-            steps: suggest(&item),
             priority: PriorityMap::default().of(&item.labels),
             item,
         }
@@ -326,7 +314,7 @@ mod tests {
             row("late", &["Priority::High"], Some("2027-01-01")),
             row("soon", &["Priority::High"], Some("2026-12-01")),
         ];
-        // Same priority and urgency, so due date decides.
+        // Same priority, so due date decides.
         assert_eq!(
             order(&mut rows, Sort::new(ItemSort::Priority)),
             ["soon", "late"]

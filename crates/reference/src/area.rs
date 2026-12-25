@@ -102,7 +102,6 @@ mod tests {
         item.due_date = None;
         Row {
             item,
-            steps: vec![],
             priority: None,
         }
     }

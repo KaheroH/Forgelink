@@ -306,7 +306,7 @@ impl WorkItem {
 }
 
 /// A container of issues one level up: a GitLab epic. Kept apart from `WorkItem` because it is
-/// not something you work on directly – no tracking, no next step – but a way to see where your
+/// not something you work on directly – no tracking – but a way to see where your
 /// items fit and how far along the whole thing is.
 #[derive(Debug, Clone)]
 pub struct Epic {

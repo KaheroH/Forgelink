@@ -1,6 +1,6 @@
 //! Reviewed items: "I've looked at this, hide it until <date>".
 //!
-//! Pure rules, like `next_steps`. A review remembers what the item looked like when it was
+//! Pure rules, like `sort`. A review remembers what the item looked like when it was
 //! made, so something worth another look brings it back early: a pipeline that went red, or
 //! any update on the forge after the review.
 

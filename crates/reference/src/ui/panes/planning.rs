@@ -320,7 +320,6 @@ mod tests {
         item.planning.parent = parent.map(Into::into);
         Row {
             item,
-            steps: vec![],
             priority: None,
         }
     }

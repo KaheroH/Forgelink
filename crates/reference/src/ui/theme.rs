@@ -67,15 +67,6 @@ pub fn due(date: chrono::NaiveDate) -> Style {
     }
 }
 
-pub fn urgency(urgency: u8) -> Style {
-    match urgency {
-        8.. => bad(),
-        5..=7 => warn(),
-        2..=4 => Style::new(),
-        _ => dim(),
-    }
-}
-
 /// Give every cell still on the terminal's default colours the theme's background and
 /// foreground. Runs over the finished frame, so it also covers areas widgets `Clear` (modals,
 /// the flow view) and leaves explicit colours alone. Reversed cells swap the two, as before.

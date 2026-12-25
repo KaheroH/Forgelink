@@ -57,7 +57,7 @@ pub fn topology() -> flowmap::Topology {
     let t = t.column("Planning");
     let t = node(t, "planning", "Planning", &["app::planning", "plan"]);
     let t = node(t, "review", "Review", &["review"]);
-    let t = node(t, "next_steps", "Next steps", &["next_steps", "sort"]);
+    let t = node(t, "sort", "Sort", &["sort"]);
     let t = node(
         t,
         "areas",

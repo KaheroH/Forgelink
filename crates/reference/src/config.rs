@@ -36,9 +36,9 @@ headers = true
 #   "terminal"  – the terminal's own default colours
 background = "theme"
 # Starting sort. < and > cycle through the keys, = reverses the current one.
-#   items: priority, urgency, due, updated, project
+#   items: priority, due, updated, project
 #   epics: yours, priority, due, progress, updated
-sort = { items = "urgency", epics = "yours" }
+sort = { items = "updated", epics = "yours" }
 # Narrower than this many columns (a phone over SSH), a view shows one pane at a time, full size.
 # Tab / S-Tab and the ^h/^n/^e/^i focus keys move to the next pane as if the screen were wide.
 compact_below = 100
@@ -354,7 +354,7 @@ fn yes() -> bool {
 }
 
 fn default_items_sort() -> ItemSort {
-    ItemSort::Urgency
+    ItemSort::Updated
 }
 
 fn default_epics_sort() -> EpicSort {

@@ -26,7 +26,6 @@ use crate::config::{Config, PlanConfig, TimeMode};
 use crate::forge::{self, Forge, ForgeAction};
 use crate::keys::{Action, Keymap};
 use crate::model::{Comment, Epic, WorkItem, merge_duplicates};
-use crate::next_steps::{self, NextStep};
 use crate::plan;
 use crate::review::Review;
 use crate::sort::{self, EpicRow, EpicSort, ItemSort, Priority, PriorityMap, Sort};
@@ -42,7 +41,6 @@ const TIMEW_SETTLE: Duration = Duration::from_millis(200);
 
 pub struct Row {
     pub item: WorkItem,
-    pub steps: Vec<NextStep>,
     pub priority: Option<Priority>,
 }
 
@@ -437,7 +435,6 @@ impl AppState {
         self.rows = merge_duplicates(all)
             .into_iter()
             .map(|item| Row {
-                steps: next_steps::suggest_with(&item, self.time_mode != TimeMode::Off),
                 priority: self.priorities.of(&item.labels),
                 item,
             })
