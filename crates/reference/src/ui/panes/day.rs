@@ -5,6 +5,7 @@ use super::planning::{
 };
 use super::{Hint, Pane};
 use crate::app::{AppState, DayMove};
+use crate::config::Measure;
 use crate::keys::Action;
 use crate::ui::{Command, theme};
 
@@ -60,7 +61,7 @@ fn listing(state: &AppState) -> Listing {
         out.push(Line::default());
         out.push(heading(format!("Done ({})", done.len()), theme::dim()));
         for e in done {
-            out.push(done_line(e));
+            out.push(done_line(e, state));
         }
     }
     out
@@ -76,13 +77,21 @@ impl Pane for Day {
             -1 => " (yesterday)",
             _ => "",
         };
-        let mut title = format!(
-            "{}{when} · {}/{}",
-            date.format("%a %d %b"),
-            load(summary.load),
-            load(plan(state).capacity)
-        );
-        if summary.over {
+        let mut title = match state.plan.measure {
+            Measure::Hours => format!(
+                "{}{when} · {}/{}",
+                date.format("%a %d %b"),
+                load(summary.load),
+                load(plan(state).capacity)
+            ),
+            Measure::Tasks => format!(
+                "{}{when} · {}/{} done",
+                date.format("%a %d %b"),
+                summary.done,
+                summary.done + summary.tasks
+            ),
+        };
+        if summary.over && state.plan.measure == Measure::Hours {
             title.push_str(" over");
         }
         if !state.grabbed.is_empty() {

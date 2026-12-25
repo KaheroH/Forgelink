@@ -55,6 +55,10 @@ compact_below = 100
 
 # Daily planning. A task's do-date is its `scheduled` date, or `due` when nothing is scheduled.
 [plan]
+# What a day is measured in on the week strip and day title:
+#   "hours" – estimated hours against capacity_hours (3h/6h), with an over-capacity warning
+#   "tasks" – tasks done against tasks planned (2/5 done); estimates aren't shown
+measure = "hours"
 # Hours of work a day holds before the week strip and day title call it over.
 capacity_hours = 6
 # What a task without an `estimate` counts as, in minutes.
@@ -216,6 +220,9 @@ impl WritingConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanConfig {
+    /// Whether days are measured in hours against capacity, or in tasks done against planned.
+    #[serde(default)]
+    pub measure: Measure,
     /// Hours of chunks a day holds before it shows as over capacity.
     #[serde(default = "default_capacity_hours")]
     pub capacity_hours: f64,
@@ -233,12 +240,24 @@ pub struct PlanConfig {
 impl Default for PlanConfig {
     fn default() -> Self {
         PlanConfig {
+            measure: Measure::default(),
             capacity_hours: default_capacity_hours(),
             default_estimate_minutes: default_estimate_minutes(),
             warn_days: default_warn_days(),
             history_days: default_history_days(),
         }
     }
+}
+
+/// `[plan] measure`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Measure {
+    /// `3h/6h`: estimates against `capacity_hours`.
+    #[default]
+    Hours,
+    /// `2/5 done`: no estimates, no capacity.
+    Tasks,
 }
 
 impl PlanConfig {

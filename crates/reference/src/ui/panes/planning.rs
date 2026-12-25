@@ -16,6 +16,7 @@ use ratatui::{
 };
 
 use crate::app::{AppState, Row};
+use crate::config::Measure;
 use crate::keys::Action;
 use crate::plan::editor::{chunk_text, format_estimate};
 use crate::plan::{Entry, Plan};
@@ -232,10 +233,12 @@ pub fn entry_line(e: &Entry, state: &AppState) -> Line<'static> {
         true => Span::styled(text.to_string(), theme::tracking()),
         false => Span::raw(text.to_string()),
     });
-    spans.push(Span::styled(
-        format!(" ~{}", format_estimate(e.estimate)),
-        theme::dim(),
-    ));
+    if state.plan.measure == Measure::Hours {
+        spans.push(Span::styled(
+            format!(" ~{}", format_estimate(e.estimate)),
+            theme::dim(),
+        ));
+    }
     spans.extend(elapsed(e.row, state));
     // A deadline on the very day the task is planned says nothing new – with nothing
     // scheduled, `due` is the do-date.
@@ -257,7 +260,7 @@ pub fn entry_line(e: &Entry, state: &AppState) -> Line<'static> {
 }
 
 /// A finished task, dimmed.
-pub fn done_line(e: &Entry) -> Line<'static> {
+pub fn done_line(e: &Entry, state: &AppState) -> Line<'static> {
     let item = &e.row.item;
     let text = match e.parent {
         Some(parent) => format!(
@@ -267,10 +270,13 @@ pub fn done_line(e: &Entry) -> Line<'static> {
         ),
         None => item.title.clone(),
     };
-    Line::styled(
-        format!("✓ {text} ~{}", format_estimate(e.estimate)),
-        theme::dim(),
-    )
+    match state.plan.measure {
+        Measure::Hours => Line::styled(
+            format!("✓ {text} ~{}", format_estimate(e.estimate)),
+            theme::dim(),
+        ),
+        Measure::Tasks => Line::styled(format!("✓ {text}"), theme::dim()),
+    }
 }
 
 /// Something due on a day it isn't planned for.
