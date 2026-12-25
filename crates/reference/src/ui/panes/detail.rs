@@ -87,6 +87,22 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
     if let Some(estimate) = item.planning.estimate {
         lines.push(field("estimate", format_estimate(estimate)));
     }
+    let area = item.area();
+    if area != crate::area::CODING {
+        lines.push(field("area", area.to_string()));
+    }
+    for key in crate::fields::keys(area) {
+        if let Some(value) = item.planning.fields.get(key.name) {
+            lines.push(field(key.label, value));
+        }
+    }
+    if area == "cooking" && item.planning.parent.is_none() && item.task_uuid().is_some() {
+        let (count, last) = crate::fields::attempts(&state.rows, item.key());
+        lines.push(field(
+            "attempts",
+            crate::fields::cooking_progress(count, last),
+        ));
+    }
     let parent_due = parent.and_then(|(_, p)| p).and_then(|p| p.item.due_date);
     if let Some(deadline) = parent_due.filter(|d| item.due_date.is_none_or(|own| *d < own)) {
         lines.push(field(

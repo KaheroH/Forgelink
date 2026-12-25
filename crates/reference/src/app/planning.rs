@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use chrono::{Local, NaiveDate};
-use tracing::{Span, debug};
+use tracing::{Span, debug, info};
 use uuid::Uuid;
 
 use super::{App, Job, Msg};
@@ -428,6 +428,30 @@ impl App {
                 Some(e) => format!("Estimate set to {}", plan::editor::format_estimate(e)),
                 None => "Estimate cleared".into(),
             })
+        });
+    }
+
+    /// `f`: write a task's changed area fields. The row changes straight away and the write
+    /// joins the plan queue, so a refetch afterwards confirms it or takes it back.
+    pub fn apply_fields(&mut self, item: &WorkItem, changes: Vec<crate::fields::Change>) {
+        if changes.is_empty() {
+            self.state.notify("Fields unchanged", false);
+            return;
+        }
+        let Some(uuid) = item.task_uuid() else {
+            return;
+        };
+        let area = item.area().to_string();
+        let keys: Vec<&str> = changes.iter().map(|(k, _)| *k).collect();
+        info!(task = %item.reference, area, ?keys, "saving area fields");
+        let updated = crate::fields::apply(&area, &item.planning.fields, &changes);
+        self.patch(item.key(), |i| i.planning.fields = updated.clone());
+        let args = crate::fields::modify_args(&changes);
+        let tw = self.tw.clone();
+        let reference = item.reference.clone();
+        self.plan_write(async move {
+            tw.modify(uuid, &args).await?;
+            Ok(format!("{reference}: {} saved", keys.join(", ")))
         });
     }
 

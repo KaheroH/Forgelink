@@ -1,0 +1,609 @@
+//! Per-area fields: what a book, a painting or a piece of writing carries beyond a plain task,
+//! kept in Taskwarrior UDAs on the parent task. Cooking has none of its own: a dish's attempts
+//! are its chunks (see `attempts`).
+//!
+//! Everything goes through one ordered list of `key: value` strings per area, so parsing the
+//! export, editing in `$EDITOR` and the optimistic update after a save all build an `AreaData`
+//! the same way.
+
+use std::collections::BTreeMap;
+
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+use crate::app::Row;
+
+/// Whether a field holds text or a whole number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Count,
+}
+
+/// A field's UDA name, which is also its key in the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub name: &'static str,
+    /// What the detail pane calls it: short enough for its 10-column labels.
+    pub label: &'static str,
+    pub kind: Kind,
+}
+
+const fn text(name: &'static str, label: &'static str) -> Key {
+    Key {
+        name,
+        label,
+        kind: Kind::Text,
+    }
+}
+const fn count(name: &'static str, label: &'static str) -> Key {
+    Key {
+        name,
+        label,
+        kind: Kind::Count,
+    }
+}
+
+const READING: &[Key] = &[
+    text("author", "author"),
+    count("pages_total", "pages"),
+    count("page", "page"),
+];
+const PAINTING: &[Key] = &[
+    text("medium", "medium"),
+    text("size", "size"),
+    text("reference", "reference"),
+];
+const WRITING: &[Key] = &[
+    text("note", "note"),
+    count("words_target", "target"),
+    count("words", "words"),
+];
+
+/// The fields an area carries, in editor and detail-pane order. Empty for areas without any.
+pub fn keys(area: &str) -> &'static [Key] {
+    match area {
+        "reading" => READING,
+        "painting" => PAINTING,
+        "writing" => WRITING,
+        _ => &[],
+    }
+}
+
+/// The area UDAs as `task export` writes them. Flattened into `tracker::taskwarrior::Task`.
+/// Numeric UDAs come back as JSON numbers, and Taskwarrior accepts fractions, so they're `f64`
+/// here and checked for being whole when read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Uda {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages_total: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub medium: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words_target: Option<f64>,
+}
+
+impl Uda {
+    /// The raw value of `name` as editor text: a number without its `.0`.
+    fn get(&self, name: &str) -> Option<String> {
+        let number = |n: &Option<f64>| {
+            n.map(|n| {
+                if n.fract() == 0.0 {
+                    format!("{n:.0}")
+                } else {
+                    n.to_string()
+                }
+            })
+        };
+        match name {
+            "author" => self.author.clone(),
+            "pages_total" => number(&self.pages_total),
+            "page" => number(&self.page),
+            "medium" => self.medium.clone(),
+            "size" => self.size.clone(),
+            "reference" => self.reference.clone(),
+            "note" => self.note.clone(),
+            "words" => number(&self.words),
+            "words_target" => number(&self.words_target),
+            _ => None,
+        }
+    }
+
+    /// The UDAs forgelink defines on the command line, so `task` understands them without the
+    /// home-manager taskrc.
+    pub const OVERRIDES: &[&str] = &[
+        "rc.uda.author.type=string",
+        "rc.uda.author.label=Author",
+        "rc.uda.pages_total.type=numeric",
+        "rc.uda.pages_total.label=Pages",
+        "rc.uda.page.type=numeric",
+        "rc.uda.page.label=Page",
+        "rc.uda.medium.type=string",
+        "rc.uda.medium.label=Medium",
+        "rc.uda.size.type=string",
+        "rc.uda.size.label=Size",
+        "rc.uda.reference.type=string",
+        "rc.uda.reference.label=Reference",
+        "rc.uda.note.type=string",
+        "rc.uda.note.label=Note",
+        "rc.uda.words.type=numeric",
+        "rc.uda.words.label=Words",
+        "rc.uda.words_target.type=numeric",
+        "rc.uda.words_target.label=Word target",
+    ];
+}
+
+/// An area's fields, typed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum AreaData {
+    /// Coding, and any area without fields of its own.
+    #[default]
+    None,
+    Reading {
+        author: Option<String>,
+        page: Option<u32>,
+        pages_total: Option<u32>,
+    },
+    Painting {
+        medium: Option<String>,
+        size: Option<String>,
+        reference: Option<String>,
+    },
+    Writing {
+        note: Option<String>,
+        words: Option<u32>,
+        words_target: Option<u32>,
+    },
+    Cooking,
+}
+
+/// A value that doesn't fit its field, from Taskwarrior or the editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invalid {
+    pub key: &'static str,
+    pub value: String,
+}
+
+impl AreaData {
+    /// Build from raw text values, looked up by key. A count that isn't a whole number is
+    /// dropped and reported, so one bad value doesn't hide the rest.
+    pub fn from_values(
+        area: &str,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> (AreaData, Vec<Invalid>) {
+        let mut invalid = vec![];
+        let text = |name: &'static str| get(name).filter(|v| !v.is_empty());
+        let values: BTreeMap<&str, Option<String>> =
+            keys(area).iter().map(|k| (k.name, text(k.name))).collect();
+        let s = |name: &str| values.get(name).cloned().flatten();
+        let mut n = |name: &'static str| {
+            let raw = s(name)?;
+            match raw.parse::<u32>() {
+                Ok(n) => Some(n),
+                Err(_) => {
+                    invalid.push(Invalid {
+                        key: name,
+                        value: raw,
+                    });
+                    None
+                }
+            }
+        };
+        let data = match area {
+            "reading" => AreaData::Reading {
+                author: s("author"),
+                page: n("page"),
+                pages_total: n("pages_total"),
+            },
+            "painting" => AreaData::Painting {
+                medium: s("medium"),
+                size: s("size"),
+                reference: s("reference"),
+            },
+            "writing" => AreaData::Writing {
+                note: s("note"),
+                words: n("words"),
+                words_target: n("words_target"),
+            },
+            "cooking" => AreaData::Cooking,
+            _ => AreaData::None,
+        };
+        (data, invalid)
+    }
+
+    pub fn from_uda(area: &str, uda: &Uda) -> (AreaData, Vec<Invalid>) {
+        AreaData::from_values(area, |name| uda.get(name))
+    }
+
+    /// The value of `key` as editor text.
+    pub fn get(&self, key: &str) -> Option<String> {
+        let n = |v: &Option<u32>| v.map(|v| v.to_string());
+        match (self, key) {
+            (AreaData::Reading { author, .. }, "author") => author.clone(),
+            (AreaData::Reading { page, .. }, "page") => n(page),
+            (AreaData::Reading { pages_total, .. }, "pages_total") => n(pages_total),
+            (AreaData::Painting { medium, .. }, "medium") => medium.clone(),
+            (AreaData::Painting { size, .. }, "size") => size.clone(),
+            (AreaData::Painting { reference, .. }, "reference") => reference.clone(),
+            (AreaData::Writing { note, .. }, "note") => note.clone(),
+            (AreaData::Writing { words, .. }, "words") => n(words),
+            (AreaData::Writing { words_target, .. }, "words_target") => n(words_target),
+            _ => None,
+        }
+    }
+
+    /// The short form for the items list's progress column, or `None` when nothing is set.
+    /// Cooking's comes from its attempts instead, see `cooking_progress`.
+    pub fn progress(&self) -> Option<String> {
+        match self {
+            AreaData::Reading {
+                page, pages_total, ..
+            } => match (page, pages_total) {
+                (None, None) => None,
+                (Some(p), None) => Some(format!("p. {p}")),
+                (p, Some(t)) => Some(format!("p. {}/{t}", p.unwrap_or(0))),
+            },
+            AreaData::Painting { medium, size, .. } => {
+                let size = size.as_deref().map(times);
+                match (medium.as_deref(), size) {
+                    (None, None) => None,
+                    (Some(m), None) => Some(m.to_string()),
+                    (None, Some(s)) => Some(s),
+                    (Some(m), Some(s)) => Some(format!("{m} · {s}")),
+                }
+            }
+            AreaData::Writing {
+                words,
+                words_target,
+                ..
+            } => match (words, words_target) {
+                (None, None) => None,
+                (Some(w), None) => Some(format!("{} w", thousands(*w))),
+                (w, Some(t)) => Some(format!("{}/{} w", thousands(w.unwrap_or(0)), thousands(*t))),
+            },
+            AreaData::Cooking | AreaData::None => None,
+        }
+    }
+}
+
+/// `40x50` as `40×50`: an `x` between two digits is a dimension.
+fn times(size: &str) -> String {
+    let chars: Vec<char> = size.chars().collect();
+    chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let between_digits = i > 0
+                && i + 1 < chars.len()
+                && chars[i - 1].is_ascii_digit()
+                && chars[i + 1].is_ascii_digit();
+            if (c == 'x' || c == 'X') && between_digits {
+                '×'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// `3000` as `3,000`.
+pub fn thousands(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A dish's attempts: its finished chunks, and the day of the latest one.
+pub fn attempts(rows: &[Row], dish: &str) -> (usize, Option<NaiveDate>) {
+    rows.iter()
+        .filter(|r| r.item.planning.parent.as_deref() == Some(dish))
+        .filter_map(|r| r.item.planning.completed)
+        .fold((0, None), |(n, last), day| (n + 1, last.max(Some(day))))
+}
+
+/// `3 attempts · Dec 20`, or `no attempts` for a dish not cooked yet.
+pub fn cooking_progress(count: usize, last: Option<NaiveDate>) -> String {
+    match (count, last) {
+        (0, _) | (_, None) => "no attempts".into(),
+        (1, Some(day)) => format!("1 attempt · {}", day.format("%b %d")),
+        (n, Some(day)) => format!("{n} attempts · {}", day.format("%b %d")),
+    }
+}
+
+/// The text `f` opens in `$EDITOR`.
+pub fn editor_text(title: &str, area: &str, data: &AreaData) -> String {
+    let mut out = format!(
+        "# Fields for \"{title}\" ({area}). One `key: value` per line; an empty value clears it.\n\
+         # Counts are whole numbers. Lines starting with # are ignored, and a key left out stays\n\
+         # as it is. Exit the editor with an error (:cq in vim) to back out.\n"
+    );
+    for key in keys(area) {
+        out.push_str(&format!(
+            "{}: {}\n",
+            key.name,
+            data.get(key.name).unwrap_or_default()
+        ));
+    }
+    out
+}
+
+/// Why a saved fields file was refused. Nothing is written when there is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseError {
+    NoColon(usize),
+    Unknown {
+        line: usize,
+        key: String,
+    },
+    Repeated {
+        line: usize,
+        key: String,
+    },
+    NotACount {
+        line: usize,
+        key: String,
+        value: String,
+    },
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParseError::NoColon(line) => write!(f, "line {line} has no `key: value`"),
+            ParseError::Unknown { line, key } => {
+                write!(f, "line {line}: `{key}` isn't a field here")
+            }
+            ParseError::Repeated { line, key } => write!(f, "line {line}: `{key}` appears twice"),
+            ParseError::NotACount { line, key, value } => {
+                write!(
+                    f,
+                    "line {line}: `{key}` needs a whole number, not `{value}`"
+                )
+            }
+        }
+    }
+}
+
+/// One field to write: its new value, or `None` to clear it.
+pub type Change = (&'static str, Option<String>);
+
+/// The changes in a saved fields file against `current`. Only keys whose value differs are
+/// returned, in the area's key order.
+pub fn parse(area: &str, current: &AreaData, text: &str) -> Result<Vec<Change>, ParseError> {
+    let mut seen: BTreeMap<&'static str, Option<String>> = BTreeMap::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = i + 1;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let (k, v) = trimmed.split_once(':').ok_or(ParseError::NoColon(line))?;
+        let (k, v) = (k.trim(), v.trim());
+        let key =
+            keys(area)
+                .iter()
+                .find(|key| key.name == k)
+                .ok_or_else(|| ParseError::Unknown {
+                    line,
+                    key: k.into(),
+                })?;
+        if key.kind == Kind::Count && !v.is_empty() && v.parse::<u32>().is_err() {
+            return Err(ParseError::NotACount {
+                line,
+                key: k.into(),
+                value: v.into(),
+            });
+        }
+        let value = (!v.is_empty()).then(|| v.to_string());
+        if seen.insert(key.name, value).is_some() {
+            return Err(ParseError::Repeated {
+                line,
+                key: k.into(),
+            });
+        }
+    }
+    Ok(keys(area)
+        .iter()
+        .filter_map(|key| {
+            let new = seen.get(key.name)?;
+            (*new != current.get(key.name)).then(|| (key.name, new.clone()))
+        })
+        .collect())
+}
+
+/// `current` with `changes` applied, for showing a save before Taskwarrior confirms it.
+pub fn apply(area: &str, current: &AreaData, changes: &[Change]) -> AreaData {
+    AreaData::from_values(area, |name| {
+        match changes.iter().find(|(k, _)| *k == name) {
+            Some((_, v)) => v.clone(),
+            None => current.get(name),
+        }
+    })
+    .0
+}
+
+/// `task modify` arguments for `changes`: `key:value`, or `key:` to clear. Each is one argv
+/// token, so a value with spaces stays whole.
+pub fn modify_args(changes: &[Change]) -> Vec<String> {
+    changes
+        .iter()
+        .map(|(k, v)| format!("{k}:{}", v.as_deref().unwrap_or_default()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(page: Option<u32>, total: Option<u32>) -> AreaData {
+        AreaData::Reading {
+            author: None,
+            page,
+            pages_total: total,
+        }
+    }
+
+    #[test]
+    fn progress_renders_each_areas_short_form() {
+        assert_eq!(
+            reading(Some(142), Some(412)).progress().as_deref(),
+            Some("p. 142/412")
+        );
+        assert_eq!(
+            reading(None, Some(412)).progress().as_deref(),
+            Some("p. 0/412")
+        );
+        assert_eq!(reading(Some(9), None).progress().as_deref(), Some("p. 9"));
+        assert_eq!(reading(None, None).progress(), None);
+        let writing = AreaData::Writing {
+            note: None,
+            words: Some(1240),
+            words_target: Some(3000),
+        };
+        assert_eq!(writing.progress().as_deref(), Some("1,240/3,000 w"));
+        let painting = AreaData::Painting {
+            medium: Some("oil".into()),
+            size: Some("40x50".into()),
+            reference: None,
+        };
+        assert_eq!(painting.progress().as_deref(), Some("oil · 40×50"));
+        let day = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        assert_eq!(cooking_progress(3, Some(day)), "3 attempts · Dec 20");
+        assert_eq!(cooking_progress(1, Some(day)), "1 attempt · Dec 20");
+        assert_eq!(cooking_progress(0, None), "no attempts");
+    }
+
+    #[test]
+    fn uda_values_become_typed_fields_and_bad_counts_are_reported() {
+        let uda = Uda {
+            author: Some("Frank Herbert".into()),
+            page: Some(12.5),
+            pages_total: Some(412.0),
+            ..Uda::default()
+        };
+        let (data, invalid) = AreaData::from_uda("reading", &uda);
+        assert_eq!(
+            data,
+            AreaData::Reading {
+                author: Some("Frank Herbert".into()),
+                page: None,
+                pages_total: Some(412)
+            }
+        );
+        assert_eq!(
+            invalid,
+            vec![Invalid {
+                key: "page",
+                value: "12.5".into()
+            }]
+        );
+        assert_eq!(AreaData::from_uda("coding", &uda).0, AreaData::None);
+    }
+
+    #[test]
+    fn the_editor_round_trips_and_returns_only_changes() {
+        let current = AreaData::Reading {
+            author: Some("Frank Herbert".into()),
+            page: Some(12),
+            pages_total: Some(412),
+        };
+        let text = editor_text("Dune", "reading", &current);
+        assert_eq!(parse("reading", &current, &text), Ok(vec![]));
+        let edited = text
+            .replace("page: 12", "page: 142")
+            .replace("author: Frank Herbert", "author:");
+        let changes = parse("reading", &current, &edited).unwrap();
+        assert_eq!(
+            changes,
+            vec![("author", None), ("page", Some("142".into()))]
+        );
+        assert_eq!(modify_args(&changes), vec!["author:", "page:142"]);
+        assert_eq!(
+            apply("reading", &current, &changes),
+            AreaData::Reading {
+                author: None,
+                page: Some(142),
+                pages_total: Some(412)
+            }
+        );
+    }
+
+    #[test]
+    fn a_bad_fields_file_is_refused_with_its_line() {
+        let none = reading(None, None);
+        assert_eq!(
+            parse("reading", &none, "page: ten"),
+            Err(ParseError::NotACount {
+                line: 1,
+                key: "page".into(),
+                value: "ten".into()
+            })
+        );
+        assert_eq!(
+            parse("reading", &none, "# x\nmedium: oil"),
+            Err(ParseError::Unknown {
+                line: 2,
+                key: "medium".into()
+            })
+        );
+        assert_eq!(
+            parse("reading", &none, "page: 1\npage: 2"),
+            Err(ParseError::Repeated {
+                line: 2,
+                key: "page".into()
+            })
+        );
+        assert_eq!(
+            parse("reading", &none, "just words"),
+            Err(ParseError::NoColon(1))
+        );
+        assert_eq!(
+            parse("reading", &none, "author: A: B").unwrap(),
+            vec![("author", Some("A: B".into()))]
+        );
+    }
+
+    #[test]
+    fn attempts_count_a_dishs_finished_chunks() {
+        use crate::model::sample;
+        let row = |url: &str, parent: Option<&str>, done: Option<u32>| {
+            let mut item = sample(url);
+            item.planning.parent = parent.map(Into::into);
+            item.planning.completed = done.map(|d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap());
+            Row {
+                item,
+                steps: vec![],
+                priority: None,
+            }
+        };
+        let rows = vec![
+            row("task:dish", None, None),
+            row("task:a1", Some("task:dish"), Some(12)),
+            row("task:a2", Some("task:dish"), Some(20)),
+            row("task:a3", Some("task:dish"), None),
+            row("task:other", Some("task:x"), Some(21)),
+        ];
+        assert_eq!(
+            attempts(&rows, "task:dish"),
+            (2, NaiveDate::from_ymd_opt(2026, 12, 20))
+        );
+    }
+}

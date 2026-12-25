@@ -11,6 +11,7 @@
 mod app;
 mod area;
 mod config;
+mod fields;
 mod forge;
 mod keys;
 mod model;

@@ -75,6 +75,8 @@ pub enum Action {
     ScheduleAt,
     Estimate,
     BreakDown,
+    /// Edit the selected task's area fields (a book's pages, a painting's medium) in `$EDITOR`.
+    EditFields,
     Delete,
     /// Save a link (documentation, say) on the selected task, as an annotation.
     AddLink,
@@ -152,6 +154,7 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::ScheduleAt, &["@"]),
     (Action::Estimate, &["~"]),
     (Action::BreakDown, &["b"]),
+    (Action::EditFields, &["f"]),
     (Action::Delete, &["D"]),
     (Action::AddLink, &["L"]),
     (Action::ToggleFlow, &["F"]),

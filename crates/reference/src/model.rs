@@ -183,6 +183,8 @@ pub struct Planning {
     pub completed: Option<NaiveDate>,
     /// Documentation and the like, added with `L`, oldest first.
     pub links: Vec<Link>,
+    /// The area's own fields (a book's pages, a painting's medium, …), edited with `f`.
+    pub fields: crate::fields::AreaData,
 }
 
 /// A link saved on a task, kept as a Taskwarrior annotation `link: <url> <title>`. The prefix

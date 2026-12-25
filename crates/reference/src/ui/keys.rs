@@ -107,6 +107,10 @@ const HELP: &[(&[Action], &str)] = &[
         &[Action::BreakDown],
         "plan: break the item into chunks ($EDITOR)",
     ),
+    (
+        &[Action::EditFields],
+        "edit the task's area fields: pages, medium, word target ($EDITOR)",
+    ),
     (&[Action::Delete], "plan: delete the task"),
     (
         &[Action::AddLink],
@@ -195,6 +199,7 @@ pub fn global(action: Action) -> Option<Command> {
         Action::ScheduleAt => Command::ScheduleAt,
         Action::Estimate => Command::Estimate,
         Action::BreakDown => Command::BreakDown,
+        Action::EditFields => Command::EditFields,
         Action::Delete => Command::Delete,
         Action::AddLink => Command::AddLink,
         Action::ToggleFlow => Command::ToggleFlow,

@@ -105,6 +105,7 @@ pub enum Command {
     AddLink,
     SaveLink(String),
     BreakDown,
+    EditFields,
     Delete,
     DeleteTask(String),
     FocusNext,
@@ -285,6 +286,52 @@ impl Ui {
                     error!(error = format!("{error:#}"), "command failed, quitting");
                     return Err(error);
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Edit the selected task's area fields as `key: value` lines in `$EDITOR`. A file with a
+    /// mistake is refused whole, with the line named, so nothing half-applies.
+    fn edit_fields(&mut self, app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
+        let Some(row) = app.state.selected_row() else {
+            app.state.notify("Nothing selected", true);
+            return Ok(());
+        };
+        let item = row.item.clone();
+        let area = item.area().to_string();
+        if item.task_uuid().is_none() {
+            app.state.notify(
+                format!(
+                    "{} is a forge item – area fields live on Taskwarrior tasks",
+                    item.reference
+                ),
+                true,
+            );
+            return Ok(());
+        }
+        if crate::fields::keys(&area).is_empty() {
+            let why = if area == "cooking" {
+                "a dish's attempts are its chunks, so cooking has no fields to edit".to_string()
+            } else {
+                format!(
+                    "{area} has no fields – projects under life.reading, life.painting or life.writing do"
+                )
+            };
+            app.state.notify(why, true);
+            return Ok(());
+        }
+        let text = crate::fields::editor_text(&item.title, &area, &item.planning.fields);
+        let Some(saved) = editor::edit_file(terminal, &text, ".txt")? else {
+            app.state
+                .notify("Fields backed out – nothing changed", false);
+            return Ok(());
+        };
+        match crate::fields::parse(&area, &item.planning.fields, &saved) {
+            Ok(changes) => app.apply_fields(&item, changes),
+            Err(e) => {
+                tracing::info!(task = %item.reference, area, error = %e, "fields file refused, so nothing is written");
+                app.state.notify(format!("Fields not saved: {e}"), true);
             }
         }
         Ok(())
@@ -566,6 +613,7 @@ impl Ui {
                 }
             }
             Command::BreakDown => self.break_down(app, terminal)?,
+            Command::EditFields => self.edit_fields(app, terminal)?,
             Command::Delete if app.state.selected_row().is_some() => {
                 let row = app.state.selected_row().expect("checked above");
                 self.modal = Some(Modal::Confirm {

@@ -1,8 +1,9 @@
 //! Taskwarrior through its CLI.
 //!
 //! Tasks are found by a `forgeurl` UDA, and planning lives in three more: `estimate`, `planorder`
-//! and `forgeparent`. Rather than asking you to define them in `.taskrc`, every call passes the
-//! definitions as `rc.` overrides, so there is no setup step.
+//! and `forgeparent`. Life areas add their own fields (`fields::Uda`). Rather than asking you to
+//! define them in `.taskrc`, every call passes the definitions as `rc.` overrides, so there is no
+//! setup step.
 
 use std::time::Instant;
 
@@ -69,6 +70,9 @@ pub struct Task {
     pub annotations: Vec<Annotation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forgeurl: Option<String>,
+    /// Per-area fields (`author`, `page`, `medium`, …); see `fields`.
+    #[serde(flatten)]
+    pub uda: crate::fields::Uda,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -254,7 +258,10 @@ impl Taskwarrior {
         let started = Instant::now();
         let mut cmd = Command::new("task");
         crate::trace::tag(&mut cmd);
-        cmd.args(OVERRIDES).args(args).kill_on_drop(true);
+        cmd.args(OVERRIDES)
+            .args(crate::fields::Uda::OVERRIDES)
+            .args(args)
+            .kill_on_drop(true);
         cmd.stdin(if stdin.is_some() {
             std::process::Stdio::piped()
         } else {

@@ -155,6 +155,17 @@ impl AppState {
         self.saved.hidden_forges.contains(name)
     }
 
+    /// The items list's progress cell for `item`: its area fields' short form, or for a dish,
+    /// its attempts. `None` when there's nothing to show.
+    pub fn area_progress(&self, item: &WorkItem) -> Option<String> {
+        if item.area() == "cooking" && item.planning.parent.is_none() && item.task_uuid().is_some()
+        {
+            let (count, last) = crate::fields::attempts(&self.rows, item.key());
+            return Some(crate::fields::cooking_progress(count, last));
+        }
+        item.planning.fields.progress()
+    }
+
     pub fn area_hidden(&self, name: &str) -> bool {
         self.saved.hidden_areas.contains(name)
     }
