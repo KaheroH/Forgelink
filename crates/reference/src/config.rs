@@ -37,6 +37,9 @@ background = "theme"
 #   items: priority, urgency, due, updated, project
 #   epics: yours, priority, due, progress, updated
 sort = { items = "urgency", epics = "yours" }
+# Narrower than this many columns (a phone over SSH), a view shows one pane at a time, full size.
+# Tab / S-Tab and the ^h/^n/^e/^i focus keys move to the next pane as if the screen were wide.
+compact_below = 100
 
 # How labels map to priority, for sorting by it: higher ranks first, case is ignored, and an
 # item with several takes the highest. Replaces the defaults below when given.
@@ -274,6 +277,13 @@ pub struct UiConfig {
     pub sort: SortDefaults,
     #[serde(default)]
     pub background: Background,
+    /// Below this many columns, a view shows one pane at a time (a phone over SSH).
+    #[serde(default = "default_compact_below")]
+    pub compact_below: u16,
+}
+
+fn default_compact_below() -> u16 {
+    100
 }
 
 impl Default for UiConfig {
@@ -282,6 +292,7 @@ impl Default for UiConfig {
             headers: true,
             sort: SortDefaults::default(),
             background: Background::default(),
+            compact_below: default_compact_below(),
         }
     }
 }

@@ -145,6 +145,17 @@ struct Ui {
     flow: flowmap::FlowView,
     flow_open: bool,
     background: Background,
+    /// Narrower than this, a view draws only its focused pane. See `[ui] compact_below`.
+    compact_below: u16,
+    /// Whether the last frame was compact, to log the switch once rather than every frame.
+    compact: bool,
+}
+
+/// A pane's title up to its first ` · `, for naming it in a compact view's corner.
+fn short_title(title: &str) -> String {
+    let name = title.split(" · ").next().unwrap_or(title);
+    // Titles such as `Items (6)` keep only the name.
+    name.split(" (").next().unwrap_or(name).to_string()
 }
 
 pub fn default_views() -> Vec<ViewSpec> {
@@ -221,6 +232,7 @@ pub fn run(
     specs: &[ViewSpec],
     flow: flowmap::Flow,
     background: Background,
+    compact_below: u16,
 ) -> Result<()> {
     let views = specs
         .iter()
@@ -237,6 +249,8 @@ pub fn run(
         flow: flowmap::FlowView::new(flow),
         flow_open: false,
         background,
+        compact_below,
+        compact: false,
     };
     tracing::info!(?background, "background chosen from [ui] background");
     let mut terminal = ratatui::init();
@@ -754,18 +768,63 @@ impl Ui {
             header,
         );
 
-        self.body = body;
+        let compact = body.width < self.compact_below;
+        if compact != self.compact {
+            debug!(
+                width = body.width,
+                threshold = self.compact_below,
+                compact,
+                "switched layout: compact shows one pane at a time because the terminal is narrower than [ui] compact_below"
+            );
+            self.compact = compact;
+        }
+        // Focus moves are worked out on the full layout even when compact, so the next pane
+        // along each direction is the same one key away it would be on a wide screen.
+        self.body = if compact {
+            Rect {
+                width: self.compact_below.max(body.width),
+                ..body
+            }
+        } else {
+            body
+        };
         let view = &mut self.views[self.current];
-        for (id, rect) in view.root.areas(body) {
+        let areas = if compact {
+            vec![(view.focus, body)]
+        } else {
+            view.root.areas(body)
+        };
+        let order = view.root.leaves();
+        let names: Vec<String> = order
+            .iter()
+            .map(|id| {
+                view.panes
+                    .get(id)
+                    .map_or_else(String::new, |p| short_title(&p.title(state)))
+            })
+            .collect();
+        for (id, rect) in areas {
             let focused = id == view.focus;
             let pane = view.panes.get_mut(&id).expect("layout and panes agree");
-            let block = Block::bordered()
+            let mut block = Block::bordered()
                 .title(format!(" {} ", pane.title(state)))
                 .border_style(if focused {
                     theme::focus()
                 } else {
                     theme::dim()
                 });
+            if compact && order.len() > 1 {
+                // Where this pane sits among the view's others, and what Tab reaches next.
+                let at = order.iter().position(|p| *p == id).unwrap_or(0);
+                let next = &names[(at + 1) % order.len()];
+                block = block.title(
+                    Line::styled(
+                        format!(" {}/{} · Tab {next} ", at + 1, order.len()),
+                        theme::dim(),
+                    )
+                    .right_aligned(),
+                );
+            }
             let inner = block.inner(rect);
             frame.render_widget(block, rect);
             pane.render(frame, inner, state);

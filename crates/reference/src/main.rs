@@ -108,7 +108,13 @@ fn run(command: Option<Cmd>, path: &Path, flow: flowmap::Flow) -> Result<()> {
         cfg.views.clone()
     };
     drop((span, startup));
-    ui::run(&mut app, &views, flow, cfg.ui.background)
+    ui::run(
+        &mut app,
+        &views,
+        flow,
+        cfg.ui.background,
+        cfg.ui.compact_below,
+    )
 }
 
 async fn list(cfg: &config::Config) -> Result<()> {
