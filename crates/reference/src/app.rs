@@ -425,7 +425,7 @@ impl AppState {
         self.rows = merge_duplicates(all)
             .into_iter()
             .map(|item| Row {
-                steps: next_steps::suggest(&item),
+                steps: next_steps::suggest_with(&item, self.time_mode != TimeMode::Off),
                 priority: self.priorities.of(&item.labels),
                 item,
             })

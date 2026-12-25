@@ -390,7 +390,10 @@ mod tests {
         assert_eq!(keys.action(&key('s')), Some(Action::Track));
         keys.unbind(&[Action::Track, Action::StopTracking]);
         assert_eq!(keys.action(&key('s')), None);
-        assert_eq!(keys.action(&press(KeyCode::Char('S'), KeyModifiers::SHIFT)), None);
+        assert_eq!(
+            keys.action(&press(KeyCode::Char('S'), KeyModifiers::SHIFT)),
+            None
+        );
         assert_eq!(keys.label(Action::Track), "");
     }
 
