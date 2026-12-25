@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::{EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _};
+use tracing_subscriber::{
+    EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+};
 
 /// forgelink's own events at `debug`, so every `task`, `timew` and HTTP call is in the log, and
 /// libraries at `info`: reqwest and hyper at `debug` log connection-pool chatter on every request.
@@ -56,10 +58,21 @@ pub fn topology() -> flowmap::Topology {
     let t = node(t, "planning", "Planning", &["app::planning", "plan"]);
     let t = node(t, "review", "Review", &["review"]);
     let t = node(t, "next_steps", "Next steps", &["next_steps", "sort"]);
+    let t = node(
+        t,
+        "areas",
+        "Areas",
+        &["area", "fields", "wordcount", "app::words"],
+    );
     let t = t.column("Sources");
     let t = node(t, "forge.github", "GitHub client", &["forge::github"]);
     let t = node(t, "forge.gitlab", "GitLab client", &["forge::gitlab"]);
-    let t = node(t, "forge.task", "Task source", &["forge::taskwarrior", "forge"]);
+    let t = node(
+        t,
+        "forge.task",
+        "Task source",
+        &["forge::taskwarrior", "forge"],
+    );
     let t = node(t, "http", "HTTP", &["forge::http"]);
     let t = node(t, "tracker", "Tracker", &["tracker"]);
     let t = node(t, "store", "Store", &["store", "config"]);
@@ -73,6 +86,8 @@ pub fn topology() -> flowmap::Topology {
         .node("task", "task", &[])
         .node("timew", "timew", &[])
         .node("theme_file", "Theme file", &[])
+        // Writing notes, read for word counts; spans carry peer = "vault".
+        .node("vault", "Vault", &[])
 }
 
 fn filter() -> EnvFilter {
@@ -210,7 +225,15 @@ mod flow_tests {
             s.push('\n');
         }
         println!("{s}");
-        for want in ["UI", "GitHub client", "HTTP", "GitHub", "token_cmd", "Trace 7f3a9c01", "Bad Gateway"] {
+        for want in [
+            "UI",
+            "GitHub client",
+            "HTTP",
+            "GitHub",
+            "token_cmd",
+            "Trace 7f3a9c01",
+            "Bad Gateway",
+        ] {
             assert!(s.contains(want), "missing {want}");
         }
     }

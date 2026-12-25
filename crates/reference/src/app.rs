@@ -8,6 +8,7 @@
 //! the same trace ID as the key that started it.
 
 mod planning;
+mod words;
 
 pub use planning::DayMove;
 
@@ -491,6 +492,8 @@ pub enum Msg {
         key: String,
         result: Result<NaiveDate>,
     },
+    /// Writing notes counted after a Taskwarrior fetch; see `app::words`.
+    WordCounts(Vec<words::Counted>),
     /// A write finished. `refetch` names the forge whose data it changed.
     Done {
         result: Result<String>,
@@ -525,6 +528,8 @@ pub struct App {
     /// Plan writes queued or running. Taskwarrior isn't refetched until this is back to zero:
     /// a fetch between two writes would undo the second one on screen for a moment.
     writes_pending: usize,
+    /// The vault writing tasks' `note` paths are relative to. `None` turns word counts off.
+    vault: Option<std::path::PathBuf>,
 }
 
 /// A plan write waiting its turn.
@@ -614,6 +619,18 @@ impl App {
             tw: Arc::new(Taskwarrior::new(&cfg.taskwarrior.tag)),
             writes,
             writes_pending: 0,
+            vault: match cfg.writing.vault_dir() {
+                Some((dir, from)) => {
+                    info!(vault = %dir.display(), from, "counting writing notes in this vault");
+                    Some(dir)
+                }
+                None => {
+                    info!(
+                        "word counts are off because neither [writing] vault nor $WRITING_VAULT is set"
+                    );
+                    None
+                }
+            },
         };
         app.refresh();
         app.refresh_tracking();
@@ -1009,6 +1026,9 @@ impl App {
                 if let Some(items) = fresh {
                     let tracker = self.tracker.clone();
                     self.spawn(async move { Msg::DatesSynced(tracker.sync_dates(&items).await) });
+                    if forge == forge::taskwarrior::NAME {
+                        self.count_words();
+                    }
                 }
             }
             Msg::Epics { forge, result } => {
@@ -1027,6 +1047,7 @@ impl App {
                     }
                 }
             }
+            Msg::WordCounts(counted) => self.apply_word_counts(counted),
             Msg::DatesSynced(Ok(0)) => {}
             Msg::DatesSynced(Ok(n)) => self
                 .state

@@ -62,6 +62,12 @@ warn_days = 3
 # Finished chunks are fetched at any age, so an issue's chunk count stays complete.
 history_days = 14
 
+# Writing tasks (projects under life.writing) can point a `note` UDA at a file in the vault,
+# relative to this root. On every refresh forgelink counts the note's body prose and writes the
+# number to the task's `words`. Unset means $WRITING_VAULT; with neither, counts are off.
+[writing]
+# vault = "~/ghq/github.com/KaheroH/Writing"
+
 # Rebind any action by name: one key or a list. A binding replaces that action's keys, [] unbinds
 # it, and two actions on one key is an error at startup. The defaults suit classic Colemak.
 # [keys]
@@ -136,6 +142,8 @@ pub struct Config {
     pub priority: PriorityMap,
     #[serde(default)]
     pub plan: PlanConfig,
+    #[serde(default)]
+    pub writing: WritingConfig,
     /// Rebindings on top of the Colemak defaults; see `keys`.
     #[serde(default)]
     pub keys: std::collections::HashMap<crate::keys::Action, crate::keys::Binding>,
@@ -171,6 +179,32 @@ impl Default for TaskConfig {
         TaskConfig {
             tag: default_tag(),
             time: TimeMode::default(),
+        }
+    }
+}
+
+/// Where writing tasks' `note` paths point.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WritingConfig {
+    /// The vault root. `~` is expanded. Unset means `$WRITING_VAULT`, and if that's unset too,
+    /// word counts are off.
+    pub vault: Option<String>,
+}
+
+impl WritingConfig {
+    /// The vault directory, and where it came from, for the startup log.
+    pub fn vault_dir(&self) -> Option<(std::path::PathBuf, &'static str)> {
+        let expand = |s: &str| match s.strip_prefix("~/") {
+            Some(rest) => dirs::home_dir().map_or_else(|| s.into(), |h| h.join(rest)),
+            None => s.into(),
+        };
+        match &self.vault {
+            Some(v) if !v.is_empty() => Some((expand(v), "[writing] vault")),
+            _ => std::env::var("WRITING_VAULT")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(|v| (expand(&v), "$WRITING_VAULT")),
         }
     }
 }

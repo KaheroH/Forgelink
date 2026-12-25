@@ -74,7 +74,10 @@ fn chunk_of(item: &WorkItem, scheduled: Option<NaiveDate>, order: Option<f64>) -
 
 impl App {
     /// Queue a write behind any already waiting.
-    fn plan_write(&mut self, job: impl Future<Output = Result<String>> + Send + 'static) {
+    pub(super) fn plan_write(
+        &mut self,
+        job: impl Future<Output = Result<String>> + Send + 'static,
+    ) {
         self.writes_pending += 1;
         // The trace ID goes with the job, so the `task` calls it makes are tagged with it.
         let job = crate::trace::scoped(crate::trace::current(), job);
@@ -88,7 +91,7 @@ impl App {
 
     /// Change an item on screen ahead of Taskwarrior, in the rows and in the source they're
     /// rebuilt from, so another forge's refresh can't put the old value back.
-    fn patch(&mut self, key: &str, change: impl Fn(&mut WorkItem)) {
+    pub(super) fn patch(&mut self, key: &str, change: impl Fn(&mut WorkItem)) {
         let source = self
             .state
             .forges
