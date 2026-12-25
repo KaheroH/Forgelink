@@ -788,7 +788,7 @@ impl App {
         self.load_day();
     }
 
-    fn selected_item(&mut self) -> Option<WorkItem> {
+    pub(super) fn selected_item(&mut self) -> Option<WorkItem> {
         let item = self.state.selected_row().map(|r| r.item.clone());
         if item.is_none() {
             self.state.notify("Nothing selected", true);

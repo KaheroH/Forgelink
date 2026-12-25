@@ -256,6 +256,7 @@ impl Pane for Items {
             (&[Action::Review], "reviewed"),
             (&[Action::GroupByType], "by type"),
             (&[Action::ToggleChunks], "chunks"),
+            (&[Action::PlanFromProject], "plan subs"),
             TABLE_HINTS[0],
             TABLE_HINTS[1],
         ]

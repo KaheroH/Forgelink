@@ -126,6 +126,8 @@ Deleting a line deletes that chunk. The status bar counts them and the log has e
 
 A GitHub issue's sub-issues are its chunks too. Each listed issue with any has them fetched, open and closed, assigned to me or not. They fold and count like chunk tasks, and a closed one is done on the day it closed. Putting a sub-issue on a day gives it a chunk task of its own, under the sub-issue.
 
+GitHub issues also carry their Project's dates: `Start date` is shown as `planned` in the detail pane, and `Target date` becomes the due date, so it shows as a deadline. `P` puts sub-issues on the plan on their Start date. On an issue it places every open sub-issue, and on a sub-issue just that one. A sub-issue that already has a chunk on a day is left where it is, and the status line counts those and any without a Start date. Reading Project fields needs the `read:project` scope (`gh auth refresh -s read:project`). Without it, forgelink warns once in the log and carries on with no Project dates.
+
 In the Work view, chunks fold into their issue and a chunks column shows progress (`1/4 · Wed 16`, the next day one is planned). `C` lists them as rows of their own. A chunk whose issue isn't on the list stays visible either way.
 
 The `[plan]` table sets the daily capacity, the default estimate, `warn_days`, and how many days of finished tasks to fetch (`cargo ref config --example` documents each).
@@ -222,6 +224,7 @@ H / I    move a day earlier / later                 N / E  reorder down / up
 x        grab (several)                             p     drop after the cursor, or on the day
 @        schedule by date (empty unschedules)       ~     set the estimate
 b        break down in $EDITOR                      D     delete a chunk (asks first)
+P        plan sub-issues on their Project start date (on an issue: all of them)
 L        link the task to docs (URL, then title)
 M-1..9   switch view (bare digits are a count)      Tab   next pane
 [ / ]    previous / next view                       C-h C-n C-e C-i  focus the pane left / below / above / right

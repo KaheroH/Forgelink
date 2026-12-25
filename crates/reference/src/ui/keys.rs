@@ -111,6 +111,10 @@ const HELP: &[(&[Action], &str)] = &[
         &[Action::EditFields],
         "edit the task's area fields: pages, medium, word target ($EDITOR)",
     ),
+    (
+        &[Action::PlanFromProject],
+        "plan: sub-issues on their Project start date (on an issue: all of them)",
+    ),
     (&[Action::Delete], "plan: delete the task"),
     (
         &[Action::AddLink],
@@ -200,6 +204,7 @@ pub fn global(action: Action) -> Option<Command> {
         Action::Estimate => Command::Estimate,
         Action::BreakDown => Command::BreakDown,
         Action::EditFields => Command::EditFields,
+        Action::PlanFromProject => Command::PlanFromProject,
         Action::Delete => Command::Delete,
         Action::AddLink => Command::AddLink,
         Action::ToggleFlow => Command::ToggleFlow,
