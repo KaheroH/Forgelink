@@ -17,6 +17,8 @@ use crate::ui::{Command, theme};
 pub struct Forges {
     /// Index into `AppState::forges`. Forges come from the config, so the list never reorders.
     cursor: usize,
+    /// First visible line, kept between frames for `flowmap::scroll::offset`.
+    offset: usize,
 }
 
 impl Pane for Forges {
@@ -33,7 +35,11 @@ impl Pane for Forges {
             ));
         }
         self.cursor = self.cursor.min(state.forges.len().saturating_sub(1));
+        let mut cursor_line = 0;
         for (i, f) in state.forges.iter().enumerate() {
+            if i == self.cursor {
+                cursor_line = lines.len();
+            }
             let hidden = state.forge_hidden(&f.name);
             let status = if hidden {
                 Span::styled("hidden", theme::dim())
@@ -73,13 +79,23 @@ impl Pane for Forges {
             TimeMode::Hook => "Taskwarrior hook",
             TimeMode::Direct => "task + timew directly",
             TimeMode::Auto => "auto",
+            TimeMode::Off => "off",
         };
         lines.push(Line::default());
         lines.push(Line::from(vec![
             Span::styled("time via  ", theme::dim()),
             Span::raw(mode),
         ]));
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+        // The margin counts lines before wrapping, so a long wrapped error can push the cursor
+        // a row or two off its mark.
+        self.offset =
+            flowmap::scroll::offset(self.offset, cursor_line, lines.len(), area.height.into());
+        frame.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .scroll((self.offset as u16, 0)),
+            area,
+        );
     }
 
     fn handle(&mut self, action: Action, state: &AppState) -> Option<Command> {

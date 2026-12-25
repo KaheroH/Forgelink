@@ -3,10 +3,10 @@
 //! It isn't a forge, but treating it as one means refreshing, routing actions and the Forges
 //! pane all work unchanged. That is the point of the trait: the app only knows `Forge`.
 
-use tracing::instrument;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use chrono::Utc;
+use tracing::instrument;
 
 use super::{Forge, ForgeAction};
 use crate::config::TaskConfig;
@@ -64,6 +64,17 @@ pub fn task_item(task: Task) -> WorkItem {
         }
         parsed
     });
+    let area = crate::area::of(task.project.as_deref().unwrap_or_default());
+    let (fields, invalid) = crate::fields::AreaData::from_uda(area, &task.uda);
+    for bad in invalid {
+        tracing::warn!(
+            uuid = %task.uuid,
+            area,
+            key = bad.key,
+            value = %bad.value,
+            "field isn't a whole number, so it's left out until fixed"
+        );
+    }
     let reference = match task.id {
         Some(id) if id > 0 => format!("task {id}"),
         _ => format!("task {}", &task.uuid.to_string()[..8]),
@@ -108,6 +119,7 @@ pub fn task_item(task: Task) -> WorkItem {
                 .iter()
                 .filter_map(|a| Link::from_annotation(&a.description))
                 .collect(),
+            fields,
         },
     }
 }
@@ -137,9 +149,16 @@ impl Forge for TaskSource {
         let uuid = Self::uuid(item)?;
         match action {
             // `App::perform` stops tracking first if this is the active task.
-            ForgeAction::MarkDone => {
+            // The note goes on first, in the same job, so two `task` calls never race on it.
+            ForgeAction::MarkDone { note } => {
+                if let Some(note) = note {
+                    self.tw.annotate(uuid, note).await?;
+                }
                 self.tw.done(uuid).await?;
-                Ok(format!("Done: {}", item.title))
+                Ok(match note {
+                    Some(_) => format!("Done, with a note: {}", item.title),
+                    None => format!("Done: {}", item.title),
+                })
             }
             // A comment on a task is an annotation: the same note, minus the forge.
             ForgeAction::Comment(body) => {

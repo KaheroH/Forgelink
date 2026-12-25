@@ -190,6 +190,7 @@ fn wezterm() -> Option<&'static str> {
         ["wezterm", "wezterm.exe"].into_iter().find(|program| {
             Command::new(program)
                 .arg("--version")
+                .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()

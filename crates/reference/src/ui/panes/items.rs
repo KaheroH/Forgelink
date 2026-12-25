@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Cell, Row as TableRow, Table, TableState},
 };
 
-use super::{Hint, Pane, TABLE_HINTS, ago, header, table_key};
+use super::{Hint, Pane, TABLE_HINTS, ago, header, table_key, table_scroll};
 use crate::app::{AppState, Deferred};
 use crate::keys::Action;
 use crate::plan::{self, Progress};
@@ -24,7 +24,9 @@ impl Pane for Items {
     fn title(&self, state: &AppState) -> String {
         let shown = state.visible().len();
         let mut title = match state.filter.as_str() {
-            "" if state.epic_filter.is_none() => format!("Items ({shown})"),
+            "" if state.epic_filter.is_none() && state.area_filter.is_none() => {
+                format!("Items ({shown})")
+            }
             "" => format!("Items ({shown}/{})", state.rows.len()),
             f => format!("Items ({shown}/{}) /{f}", state.rows.len()),
         };
@@ -33,6 +35,9 @@ impl Pane for Items {
                 .epic_by_url(url)
                 .map_or(url.as_str(), |e| &e.reference);
             title.push_str(&format!(" in {epic}"));
+        }
+        if let Some(area) = &state.area_filter {
+            title.push_str(&format!(" in {area}"));
         }
         let key = state.keys.label(Action::ToggleChunks);
         match state.folded_chunks() {
@@ -58,6 +63,7 @@ impl Pane for Items {
             .saved
             .hidden_forges
             .iter()
+            .chain(&state.saved.hidden_areas)
             .map(String::as_str)
             .collect();
         if !hidden.is_empty() {
@@ -89,7 +95,20 @@ impl Pane for Items {
             sort.key == ItemSort::Due || visible.iter().any(|r| r.item.due_date.is_some());
         let show_updated = sort.key == ItemSort::Updated;
         let progress = plan::progress(&state.rows);
-        let show_chunks = visible.iter().any(|r| progress.contains_key(r.item.key()));
+        // On a narrow pane (a phone), titles keep the room: chunks and the next step stay in the
+        // detail pane instead.
+        let narrow = area.width < 80;
+        let show_chunks = !narrow && visible.iter().any(|r| progress.contains_key(r.item.key()));
+        let area_progress: Vec<Option<String>> = visible
+            .iter()
+            .map(|r| state.area_progress(&r.item))
+            .collect();
+        let progress_width = area_progress
+            .iter()
+            .flatten()
+            .map(|p| p.chars().count())
+            .max()
+            .map(|w| w.max("progress".len()).min(24) as u16);
 
         let ref_width = visible
             .iter()
@@ -109,6 +128,10 @@ impl Pane for Items {
             columns.push(("chunks", None));
             widths.push(Constraint::Length(16));
         }
+        if let Some(width) = progress_width {
+            columns.push(("progress", None));
+            widths.push(Constraint::Length(width));
+        }
         if show_priority {
             columns.push(("prio", Some(ItemSort::Priority)));
             widths.push(Constraint::Length(8));
@@ -121,67 +144,79 @@ impl Pane for Items {
             columns.push(("updated", Some(ItemSort::Updated)));
             widths.push(Constraint::Length(9));
         }
-        columns.push(("next step", Some(ItemSort::Urgency)));
-        widths.push(Constraint::Fill(2));
+        if !narrow {
+            columns.push(("next step", Some(ItemSort::Urgency)));
+            widths.push(Constraint::Fill(2));
+        }
 
         let today = chrono::Local::now().date_naive();
-        let rows = visible.iter().map(|row| {
-            let item = &row.item;
-            let next = &row.steps[0];
-            let marker = if state.is_tracking(item) {
-                Span::styled("⏱", theme::tracking())
-            } else {
-                match state.deferred(item, today) {
-                    Some(Deferred::Waiting) => Span::styled("◌", theme::dim()),
-                    Some(Deferred::Reviewed(_)) => Span::styled("✓", theme::dim()),
-                    None => Span::raw(" "),
+        let rows = visible
+            .iter()
+            .zip(&area_progress)
+            .map(|(row, area_progress)| {
+                let item = &row.item;
+                let next = &row.steps[0];
+                let marker = if state.is_tracking(item) {
+                    Span::styled("⏱", theme::tracking())
+                } else {
+                    match state.deferred(item, today) {
+                        Some(Deferred::Waiting) => Span::styled("◌", theme::dim()),
+                        Some(Deferred::Reviewed(_)) => Span::styled("✓", theme::dim()),
+                        None => Span::raw(" "),
+                    }
+                };
+                let mut cells = vec![
+                    Cell::from(marker),
+                    Cell::from(Span::styled(item.kind.badge(), theme::kind(item.kind))),
+                    Cell::from(Span::styled(item.reference.clone(), theme::dim())),
+                    Cell::from(item.title.clone()),
+                ];
+                if show_chunks {
+                    cells.push(match progress.get(item.key()) {
+                        Some(p) => chunks_cell(p),
+                        None => Cell::from(""),
+                    });
                 }
-            };
-            let mut cells = vec![
-                Cell::from(marker),
-                Cell::from(Span::styled(item.kind.badge(), theme::kind(item.kind))),
-                Cell::from(Span::styled(item.reference.clone(), theme::dim())),
-                Cell::from(item.title.clone()),
-            ];
-            if show_chunks {
-                cells.push(match progress.get(item.key()) {
-                    Some(p) => chunks_cell(p),
-                    None => Cell::from(""),
-                });
-            }
-            if show_priority {
-                let p = row.priority.as_ref();
-                cells.push(Cell::from(Span::styled(
-                    p.map_or(String::new(), |p| p.label.clone()),
-                    p.map_or(theme::dim(), |p| theme::priority(p.rank)),
-                )));
-            }
-            if show_due {
-                cells.push(Cell::from(Span::styled(
-                    item.due_date
-                        .map_or(String::new(), |d| d.format("%d %b %y").to_string()),
-                    item.due_date.map_or(theme::dim(), theme::due),
-                )));
-            }
-            if show_updated {
-                cells.push(Cell::from(Span::styled(ago(item.updated_at), theme::dim())));
-            }
-            cells.push(Cell::from(Span::styled(
-                next.label.clone(),
-                theme::urgency(next.urgency),
-            )));
-            TableRow::new(cells)
-        });
+                if progress_width.is_some() {
+                    cells.push(Cell::from(area_progress.clone().unwrap_or_default()));
+                }
+                if show_priority {
+                    let p = row.priority.as_ref();
+                    cells.push(Cell::from(Span::styled(
+                        p.map_or(String::new(), |p| p.label.clone()),
+                        p.map_or(theme::dim(), |p| theme::priority(p.rank)),
+                    )));
+                }
+                if show_due {
+                    cells.push(Cell::from(Span::styled(
+                        item.due_date
+                            .map_or(String::new(), |d| d.format("%d %b %y").to_string()),
+                        item.due_date.map_or(theme::dim(), theme::due),
+                    )));
+                }
+                if show_updated {
+                    cells.push(Cell::from(Span::styled(ago(item.updated_at), theme::dim())));
+                }
+                if !narrow {
+                    cells.push(Cell::from(Span::styled(
+                        next.label.clone(),
+                        theme::urgency(next.urgency),
+                    )));
+                }
+                TableRow::new(cells)
+            });
 
         let selected = state
             .selected
             .as_deref()
             .and_then(|k| visible.iter().position(|r| r.item.key() == k));
         self.table.select(selected);
+        let headers = self.headers.unwrap_or(state.headers);
+        table_scroll(&mut self.table, visible.len(), area.height, headers);
 
         let mut table = Table::new(rows, widths)
             .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
-        if self.headers.unwrap_or(state.headers) {
+        if headers {
             table = table.header(header(&columns, sort));
         }
         frame.render_stateful_widget(table, area, &mut self.table);

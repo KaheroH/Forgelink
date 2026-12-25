@@ -9,6 +9,7 @@ use ratatui::{
 
 use super::{Pane, ago, hm, scroll_key};
 use crate::app::{AppState, Deferred, Row};
+use crate::config::TimeMode;
 use crate::keys::Action;
 use crate::model::{Comment, MergeState, PipelineState, Role, WorkItem};
 use crate::plan::editor::{chunk_text, format_estimate};
@@ -86,6 +87,22 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
     }
     if let Some(estimate) = item.planning.estimate {
         lines.push(field("estimate", format_estimate(estimate)));
+    }
+    let area = item.area();
+    if area != crate::area::CODING {
+        lines.push(field("area", area.to_string()));
+    }
+    for key in crate::fields::keys(area) {
+        if let Some(value) = item.planning.fields.get(key.name) {
+            lines.push(field(key.label, value));
+        }
+    }
+    if area == "cooking" && item.planning.parent.is_none() && item.task_uuid().is_some() {
+        let (count, last) = crate::fields::attempts(&state.rows, item.key());
+        lines.push(field(
+            "attempts",
+            crate::fields::cooking_progress(count, last),
+        ));
     }
     let parent_due = parent.and_then(|(_, p)| p).and_then(|p| p.item.due_date);
     if let Some(deadline) = parent_due.filter(|d| item.due_date.is_none_or(|own| *d < own)) {
@@ -341,22 +358,24 @@ impl Pane for Detail {
         }
 
         lines.push(Line::default());
-        let mut time = vec![
-            Span::styled(format!("{:<10}", "time"), theme::dim()),
-            Span::raw(format!("{} today", hm(state.tracking.today_for(item)))),
-        ];
-        if let Some(running) = state
-            .tracking
-            .running
-            .as_ref()
-            .filter(|_| state.is_tracking(item))
-        {
-            time.push(Span::styled(
-                format!("  ⏱ running {}", hm(running.duration())),
-                theme::tracking(),
-            ));
+        if state.time_mode != TimeMode::Off {
+            let mut time = vec![
+                Span::styled(format!("{:<10}", "time"), theme::dim()),
+                Span::raw(format!("{} today", hm(state.tracking.today_for(item)))),
+            ];
+            if let Some(running) = state
+                .tracking
+                .running
+                .as_ref()
+                .filter(|_| state.is_tracking(item))
+            {
+                time.push(Span::styled(
+                    format!("  ⏱ running {}", hm(running.duration())),
+                    theme::tracking(),
+                ));
+            }
+            lines.push(Line::from(time));
         }
-        lines.push(Line::from(time));
         if let Some(Deferred::Reviewed(until)) = state.deferred(item, Local::now().date_naive()) {
             lines.push(field(
                 "reviewed",

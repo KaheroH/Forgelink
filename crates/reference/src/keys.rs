@@ -49,7 +49,7 @@ pub enum Action {
     ToggleChunks,
     /// Hide the item until tomorrow, or for a count of days (`3R`); `0R` asks for a date.
     Review,
-    /// Forges pane: hide or show that forge's items everywhere.
+    /// Forges and Areas panes: hide or show that forge's or area's rows everywhere.
     HideForge,
     Help,
     FocusNext,
@@ -75,6 +75,8 @@ pub enum Action {
     ScheduleAt,
     Estimate,
     BreakDown,
+    /// Edit the selected task's area fields (a book's pages, a painting's medium) in `$EDITOR`.
+    EditFields,
     Delete,
     /// Save a link (documentation, say) on the selected task, as an annotation.
     AddLink,
@@ -152,6 +154,7 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::ScheduleAt, &["@"]),
     (Action::Estimate, &["~"]),
     (Action::BreakDown, &["b"]),
+    (Action::EditFields, &["f"]),
     (Action::Delete, &["D"]),
     (Action::AddLink, &["L"]),
     (Action::ToggleFlow, &["F"]),
@@ -311,6 +314,17 @@ impl Keymap {
         Ok(Keymap { by_key, by_action })
     }
 
+    /// Drop every key bound to `actions`, so they do nothing and their hints and help lines go.
+    pub fn unbind(&mut self, actions: &[Action]) {
+        for action in actions {
+            if let Some(keys) = self.by_action.remove(action) {
+                for key in keys {
+                    self.by_key.remove(&key);
+                }
+            }
+        }
+    }
+
     /// What a key press means, if anything. The navigation keys that aren't in the map come
     /// last, so the map can take them over.
     pub fn action(&self, event: &KeyEvent) -> Option<Action> {
@@ -368,6 +382,19 @@ mod tests {
 
     fn key(c: char) -> KeyEvent {
         press(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn unbinding_drops_the_keys_and_their_labels() {
+        let mut keys = Keymap::default();
+        assert_eq!(keys.action(&key('s')), Some(Action::Track));
+        keys.unbind(&[Action::Track, Action::StopTracking]);
+        assert_eq!(keys.action(&key('s')), None);
+        assert_eq!(
+            keys.action(&press(KeyCode::Char('S'), KeyModifiers::SHIFT)),
+            None
+        );
+        assert_eq!(keys.label(Action::Track), "");
     }
 
     #[test]

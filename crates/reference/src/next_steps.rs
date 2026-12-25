@@ -55,6 +55,12 @@ fn step(label: impl Into<String>, hint: Hint, urgency: u8) -> NextStep {
 const STALE_DAYS: i64 = 14;
 
 pub fn suggest(item: &WorkItem) -> Vec<NextStep> {
+    suggest_with(item, true)
+}
+
+/// `suggest`, for a setup where time tracking is on or off (`[taskwarrior] time = "off"`):
+/// with it off, starting work doesn't mention tracking time.
+pub fn suggest_with(item: &WorkItem, tracking: bool) -> Vec<NextStep> {
     let mut steps = Vec::new();
 
     if !item.is_open() {
@@ -125,7 +131,12 @@ pub fn suggest(item: &WorkItem) -> Vec<NextStep> {
                     6,
                 ));
             }
-            steps.push(step("Start work and track time", Hint::Track, 5));
+            let start = if tracking {
+                "Start work and track time"
+            } else {
+                "Start work"
+            };
+            steps.push(step(start, Hint::Track, 5));
         }
         // No forge to wait on, so the due date is the only signal there is.
         (ItemKind::Task, _) => {

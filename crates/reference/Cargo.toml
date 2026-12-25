@@ -16,7 +16,7 @@ async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
-flowmap = { git = "https://github.com/KaheroH/flowmap", rev = "99bb1b883fa01612dc33de47a8fab099aba9cbc6" }
+flowmap = { git = "https://github.com/KaheroH/flowmap", rev = "28cce6470efb79c5aebeffef7745fa3311aa57a7" }
 palette = { git = "https://github.com/KaheroH/palette", branch = "root" }
 futures = "0.3"
 notify = "9"
@@ -32,3 +32,4 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 urlencoding = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }

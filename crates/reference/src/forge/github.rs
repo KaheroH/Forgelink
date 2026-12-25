@@ -2,8 +2,10 @@
 //!
 //! Lists come from the search API, which covers every repo I can see. Set `host` for GitHub
 //! Enterprise; it defaults to github.com.
+//!
+//! An issue's sub-issues are its chunks: each listed issue with any (`sub_issues_summary`) has
+//! them fetched, open and closed, assigned to me or not, with the issue as their parent.
 
-use tracing::instrument;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -11,6 +13,7 @@ use futures::{StreamExt, stream};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::sync::OnceCell;
+use tracing::{debug, instrument, warn};
 
 use super::http::{Api, base_url};
 use super::{COMMENTS, Forge, ForgeAction};
@@ -58,6 +61,17 @@ struct SearchItem {
     repository_url: String,
     /// Present (with junk we don't need) only when the item is a PR.
     pull_request: Option<serde_json::Value>,
+    #[serde(default)]
+    assignees: Vec<User>,
+    closed_at: Option<DateTime<Utc>>,
+    /// Issues only; absent on older GitHub Enterprise.
+    sub_issues_summary: Option<SubIssues>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+struct SubIssues {
+    total: u32,
+    completed: u32,
 }
 
 #[derive(Deserialize)]
@@ -127,7 +141,11 @@ impl GitHub {
         Ok(login.await?.as_str())
     }
 
-    async fn search(&self, query: String, role: Role) -> Result<Vec<WorkItem>> {
+    async fn search(
+        &self,
+        query: String,
+        role: Role,
+    ) -> Result<Vec<(WorkItem, Option<SubIssues>)>> {
         let q = urlencoding::encode(&query);
         let result: SearchResult = self
             .get(format!("/search/issues?q={q}&per_page=100"))
@@ -135,11 +153,50 @@ impl GitHub {
         Ok(result
             .items
             .into_iter()
-            .map(|i| self.search_item(i, role))
+            .map(|i| {
+                let subs = i.sub_issues_summary;
+                (self.search_item(i, vec![role]), subs)
+            })
             .collect())
     }
 
-    fn search_item(&self, item: SearchItem, role: Role) -> WorkItem {
+    /// Every sub-issue of `parent`, open and closed, as its chunks. A failure leaves the parent
+    /// without them rather than failing the whole fetch.
+    #[instrument(skip_all, fields(parent = %parent.reference, total = summary.total, completed = summary.completed, peer = "github"))]
+    async fn sub_issues(&self, parent: WorkItem, summary: SubIssues, me: &str) -> Vec<WorkItem> {
+        let path = format!(
+            "/repos/{}/issues/{}/sub_issues?per_page=100",
+            parent.remote.project, parent.remote.number
+        );
+        let subs: Vec<SearchItem> = match self.get(path).await {
+            Ok(subs) => subs,
+            Err(e) => {
+                warn!(error = %format!("{e:#}"), "left the issue without its sub-issue chunks because they couldn't be fetched");
+                return vec![];
+            }
+        };
+        let items: Vec<WorkItem> = subs
+            .into_iter()
+            .map(|s| {
+                // Assigned to someone else, it's still a chunk of my issue, but not my role.
+                let roles = match s.assignees.iter().any(|u| u.login == me) {
+                    true => vec![Role::Assignee],
+                    false => vec![],
+                };
+                let mut item = self.search_item(s, roles);
+                item.planning.parent = Some(parent.url.clone());
+                item
+            })
+            .collect();
+        let done = items.iter().filter(|i| i.is_done()).count();
+        debug!(
+            fetched = items.len(),
+            done, "sub-issues fetched as chunks of their parent"
+        );
+        items
+    }
+
+    fn search_item(&self, item: SearchItem, roles: Vec<Role>) -> WorkItem {
         let repo = item
             .repository_url
             .rsplitn(3, '/')
@@ -151,6 +208,11 @@ impl GitHub {
             repo.first().unwrap_or(&"")
         );
         let is_pr = item.pull_request.is_some();
+        // Closed counts as done on the day it closed, like a finished chunk task.
+        let completed = item
+            .closed_at
+            .filter(|_| item.state == "closed")
+            .map(|t| t.with_timezone(&chrono::Local).date_naive());
         let sigil = if is_pr { '!' } else { '#' };
         WorkItem {
             forge: self.name.clone(),
@@ -159,7 +221,7 @@ impl GitHub {
             } else {
                 ItemKind::Issue
             },
-            roles: vec![role],
+            roles,
             reference: format!("{}{sigil}{}", repo.first().unwrap_or(&""), item.number),
             remote: RemoteId {
                 project: full_name.clone(),
@@ -176,7 +238,10 @@ impl GitHub {
             epic: None,
             start_date: None,
             due_date: None,
-            planning: Planning::default(),
+            planning: Planning {
+                completed,
+                ..Planning::default()
+            },
         }
     }
 
@@ -305,6 +370,7 @@ impl Forge for GitHub {
                 .into_iter()
                 .chain(assigned)
                 .chain(reviewing)
+                .map(|(item, _)| item)
                 .collect(),
         );
         items = stream::iter(items)
@@ -312,8 +378,27 @@ impl Forge for GitHub {
             .buffered(8)
             .collect()
             .await;
-        items.extend(issues);
-        Ok(items)
+        let parents: Vec<(WorkItem, SubIssues)> = issues
+            .iter()
+            .filter_map(|(item, subs)| subs.filter(|s| s.total > 0).map(|s| (item.clone(), s)))
+            .collect();
+        debug!(
+            parents = parents.len(),
+            "fetching sub-issues of the issues that have them"
+        );
+        let chunks: Vec<WorkItem> = stream::iter(parents)
+            .map(|(parent, summary)| self.sub_issues(parent, summary, &me))
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        // Issues first: a sub-issue that's also assigned to me takes its parent from the chunk
+        // copy when the two merge, since the search copy's planning is empty.
+        items.extend(issues.into_iter().map(|(item, _)| item));
+        items.extend(chunks);
+        Ok(merge_duplicates(items))
     }
 
     #[instrument(skip_all, fields(forge = self.name(), item = %item.reference, action = action.verb()), err)]
@@ -323,7 +408,7 @@ impl Forge for GitHub {
         let n = item.remote.number;
         let is_pr = item.kind == ItemKind::MergeRequest;
         match action {
-            ForgeAction::MarkDone => bail!(
+            ForgeAction::MarkDone { .. } => bail!(
                 "only tasks are marked done – close {} on GitHub",
                 item.reference
             ),

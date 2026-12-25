@@ -74,7 +74,7 @@ const HELP: &[(&[Action], &str)] = &[
     ),
     (
         &[Action::HideForge],
-        "forges: hide or show that forge's items",
+        "forges, areas: hide or show that forge's or area's rows",
     ),
     (
         &[Action::ToggleChunks],
@@ -106,6 +106,10 @@ const HELP: &[(&[Action], &str)] = &[
     (
         &[Action::BreakDown],
         "plan: break the item into chunks ($EDITOR)",
+    ),
+    (
+        &[Action::EditFields],
+        "edit the task's area fields: pages, medium, word target ($EDITOR)",
     ),
     (&[Action::Delete], "plan: delete the task"),
     (
@@ -195,6 +199,7 @@ pub fn global(action: Action) -> Option<Command> {
         Action::ScheduleAt => Command::ScheduleAt,
         Action::Estimate => Command::Estimate,
         Action::BreakDown => Command::BreakDown,
+        Action::EditFields => Command::EditFields,
         Action::Delete => Command::Delete,
         Action::AddLink => Command::AddLink,
         Action::ToggleFlow => Command::ToggleFlow,

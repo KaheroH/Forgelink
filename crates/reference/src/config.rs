@@ -23,6 +23,8 @@ tag = "forgelink"
 #   "auto"   – use the on-modify.timewarrior hook if it is installed, otherwise "direct"
 #   "hook"   – `task start` only; the hook starts Timewarrior
 #   "direct" – `task start` and `timew start` separately
+#   "off"    – no time tracking: timew is never run, s/S are unbound, and the footer and
+#              detail pane leave time out
 time = "auto"
 
 [ui]
@@ -37,6 +39,9 @@ background = "theme"
 #   items: priority, urgency, due, updated, project
 #   epics: yours, priority, due, progress, updated
 sort = { items = "urgency", epics = "yours" }
+# Narrower than this many columns (a phone over SSH), a view shows one pane at a time, full size.
+# Tab / S-Tab and the ^h/^n/^e/^i focus keys move to the next pane as if the screen were wide.
+compact_below = 100
 
 # How labels map to priority, for sorting by it: higher ranks first, case is ignored, and an
 # item with several takes the highest. Replaces the defaults below when given.
@@ -52,6 +57,10 @@ sort = { items = "urgency", epics = "yours" }
 
 # Daily planning. A task's do-date is its `scheduled` date, or `due` when nothing is scheduled.
 [plan]
+# What a day is measured in on the week strip and day title:
+#   "hours" – estimated hours against capacity_hours (3h/6h), with an over-capacity warning
+#   "tasks" – tasks done against tasks planned (2/5 done); estimates aren't shown
+measure = "hours"
 # Hours of work a day holds before the week strip and day title call it over.
 capacity_hours = 6
 # What a task without an `estimate` counts as, in minutes.
@@ -61,6 +70,12 @@ warn_days = 3
 # How many days back finished plain tasks are fetched, so past days show what got done.
 # Finished chunks are fetched at any age, so an issue's chunk count stays complete.
 history_days = 14
+
+# Writing tasks (projects under life.writing) can point a `note` UDA at a file in the vault,
+# relative to this root. On every refresh forgelink counts the note's body prose and writes the
+# number to the task's `words`. Unset means $WRITING_VAULT; with neither, counts are off.
+[writing]
+# vault = "~/ghq/github.com/KaheroH/Writing"
 
 # Rebind any action by name: one key or a list. A binding replaces that action's keys, [] unbinds
 # it, and two actions on one key is an error at startup. The defaults suit classic Colemak.
@@ -93,7 +108,7 @@ token_cmd = "pass show github.com/token"
 # `row` lays children out left to right, `column` top to bottom; `weight` is the relative size.
 # `size = N` fixes a child at N rows (in a column) or columns (in a row), borders included,
 # and the weighted children share what is left.
-# Panes: week, day, agenda, backlog, items, detail, epics, log, forges.
+# Panes: week, day, agenda, backlog, items, detail, epics, log, forges, areas, done.
 # Leave views out entirely to get the defaults below.
 [[view]]
 name = "Plan"
@@ -106,7 +121,7 @@ layout = { split = "row", children = [
 name = "Work"
 layout = { split = "row", children = [
   { pane = "items", weight = 3 },
-  { split = "column", weight = 2, children = [{ pane = "detail", weight = 3 }, { pane = "forges" }] },
+  { split = "column", weight = 2, children = [{ pane = "detail", weight = 3 }, { pane = "areas" }] },
 ] }
 
 [[view]]
@@ -136,6 +151,8 @@ pub struct Config {
     pub priority: PriorityMap,
     #[serde(default)]
     pub plan: PlanConfig,
+    #[serde(default)]
+    pub writing: WritingConfig,
     /// Rebindings on top of the Colemak defaults; see `keys`.
     #[serde(default)]
     pub keys: std::collections::HashMap<crate::keys::Action, crate::keys::Binding>,
@@ -175,10 +192,39 @@ impl Default for TaskConfig {
     }
 }
 
+/// Where writing tasks' `note` paths point.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WritingConfig {
+    /// The vault root. `~` is expanded. Unset means `$WRITING_VAULT`, and if that's unset too,
+    /// word counts are off.
+    pub vault: Option<String>,
+}
+
+impl WritingConfig {
+    /// The vault directory, and where it came from, for the startup log.
+    pub fn vault_dir(&self) -> Option<(std::path::PathBuf, &'static str)> {
+        let expand = |s: &str| match s.strip_prefix("~/") {
+            Some(rest) => dirs::home_dir().map_or_else(|| s.into(), |h| h.join(rest)),
+            None => s.into(),
+        };
+        match &self.vault {
+            Some(v) if !v.is_empty() => Some((expand(v), "[writing] vault")),
+            _ => std::env::var("WRITING_VAULT")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(|v| (expand(&v), "$WRITING_VAULT")),
+        }
+    }
+}
+
 /// How much fits in a day, for the planning views.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanConfig {
+    /// Whether days are measured in hours against capacity, or in tasks done against planned.
+    #[serde(default)]
+    pub measure: Measure,
     /// Hours of chunks a day holds before it shows as over capacity.
     #[serde(default = "default_capacity_hours")]
     pub capacity_hours: f64,
@@ -196,12 +242,24 @@ pub struct PlanConfig {
 impl Default for PlanConfig {
     fn default() -> Self {
         PlanConfig {
+            measure: Measure::default(),
             capacity_hours: default_capacity_hours(),
             default_estimate_minutes: default_estimate_minutes(),
             warn_days: default_warn_days(),
             history_days: default_history_days(),
         }
     }
+}
+
+/// `[plan] measure`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Measure {
+    /// `3h/6h`: estimates against `capacity_hours`.
+    #[default]
+    Hours,
+    /// `2/5 done`: no estimates, no capacity.
+    Tasks,
 }
 
 impl PlanConfig {
@@ -240,6 +298,13 @@ pub struct UiConfig {
     pub sort: SortDefaults,
     #[serde(default)]
     pub background: Background,
+    /// Below this many columns, a view shows one pane at a time (a phone over SSH).
+    #[serde(default = "default_compact_below")]
+    pub compact_below: u16,
+}
+
+fn default_compact_below() -> u16 {
+    100
 }
 
 impl Default for UiConfig {
@@ -248,6 +313,7 @@ impl Default for UiConfig {
             headers: true,
             sort: SortDefaults::default(),
             background: Background::default(),
+            compact_below: default_compact_below(),
         }
     }
 }
@@ -302,6 +368,8 @@ pub enum TimeMode {
     Auto,
     Hook,
     Direct,
+    /// No time tracking: `timew` is never run and the tracking keys are unbound.
+    Off,
 }
 
 #[derive(Debug, Clone, Deserialize)]

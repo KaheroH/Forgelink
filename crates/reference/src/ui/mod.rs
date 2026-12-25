@@ -32,7 +32,7 @@ use ratatui::{
 use tracing::{debug, error, info_span};
 
 use crate::app::{App, AppState, DayMove};
-use crate::config::{Background, ViewSpec};
+use crate::config::{Background, TimeMode, ViewSpec};
 use crate::forge::ForgeAction;
 use crate::keys::Action;
 use crate::plan::editor as plan_editor;
@@ -72,11 +72,14 @@ pub enum Command {
     Filter,
     /// Narrow the items list to one epic, or stop narrowing.
     FilterEpic(Option<String>),
+    /// Narrow the items list to one area, or stop narrowing.
+    FilterArea(Option<String>),
     ClearFilters,
     ToggleDeferred,
     ToggleChunks,
     /// Hide or show one forge's items, by its config name.
     ToggleForge(String),
+    ToggleArea(String),
     Help,
     /// Pop up the selected task's parent: the issue or MR a chunk belongs to.
     ShowParent,
@@ -104,6 +107,7 @@ pub enum Command {
     AddLink,
     SaveLink(String),
     BreakDown,
+    EditFields,
     Delete,
     DeleteTask(String),
     FocusNext,
@@ -143,6 +147,17 @@ struct Ui {
     flow: flowmap::FlowView,
     flow_open: bool,
     background: Background,
+    /// Narrower than this, a view draws only its focused pane. See `[ui] compact_below`.
+    compact_below: u16,
+    /// Whether the last frame was compact, to log the switch once rather than every frame.
+    compact: bool,
+}
+
+/// A pane's title up to its first ` · `, for naming it in a compact view's corner.
+fn short_title(title: &str) -> String {
+    let name = title.split(" · ").next().unwrap_or(title);
+    // Titles such as `Items (6)` keep only the name.
+    name.split(" (").next().unwrap_or(name).to_string()
 }
 
 pub fn default_views() -> Vec<ViewSpec> {
@@ -184,7 +199,16 @@ pub fn default_views() -> Vec<ViewSpec> {
         },
         ViewSpec {
             name: "Work".into(),
-            layout: row(vec![pane("items", 3), pane("detail", 2)]),
+            // Areas sits under the detail: it scopes the items list, so it stays beside it.
+            layout: row(vec![
+                pane("items", 3),
+                LayoutSpec::Split {
+                    split: SplitDir::Column,
+                    weight: 2,
+                    size: None,
+                    children: vec![pane("detail", 3), pane("areas", 1)],
+                },
+            ]),
         },
         ViewSpec {
             name: "Epics".into(),
@@ -210,6 +234,7 @@ pub fn run(
     specs: &[ViewSpec],
     flow: flowmap::Flow,
     background: Background,
+    compact_below: u16,
 ) -> Result<()> {
     let views = specs
         .iter()
@@ -226,6 +251,8 @@ pub fn run(
         flow: flowmap::FlowView::new(flow),
         flow_open: false,
         background,
+        compact_below,
+        compact: false,
     };
     tracing::info!(?background, "background chosen from [ui] background");
     let mut terminal = ratatui::init();
@@ -275,6 +302,97 @@ impl Ui {
                     error!(error = format!("{error:#}"), "command failed, quitting");
                     return Err(error);
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// `d`. A cooking attempt (an unfinished chunk of a dish) asks for a tasting note first;
+    /// everything else is finished straight away.
+    fn mark_done(&mut self, app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
+        let attempt = app
+            .state
+            .selected_row()
+            .map(|r| r.item.clone())
+            .filter(|i| {
+                i.area() == "cooking"
+                    && i.planning.parent.is_some()
+                    && i.task_uuid().is_some()
+                    && !i.is_done()
+            });
+        let Some(attempt) = attempt else {
+            app.perform(ForgeAction::MarkDone { note: None });
+            return Ok(());
+        };
+        let dish = attempt
+            .planning
+            .parent
+            .as_deref()
+            .and_then(|p| app.state.rows.iter().find(|r| r.item.key() == p))
+            .map_or_else(|| attempt.title.clone(), |r| r.item.title.clone());
+        let header = format!(
+            "Tasting note for {dish}: what you changed, how it tasted.
+                  Leave it empty to finish without a note. Exit with an error (:cq in vim) to keep
+                  the attempt open."
+        );
+        match editor::edit_note(terminal, &header)? {
+            editor::Note::BackedOut => {
+                tracing::info!(task = %attempt.reference, "tasting note backed out, so the attempt stays open");
+                app.state.notify("Attempt left open", false);
+            }
+            editor::Note::Empty => {
+                tracing::info!(task = %attempt.reference, "attempt finished without a tasting note");
+                app.perform(ForgeAction::MarkDone { note: None });
+            }
+            editor::Note::Text(note) => {
+                tracing::info!(task = %attempt.reference, chars = note.len(), "attempt finished with a tasting note");
+                app.perform(ForgeAction::MarkDone { note: Some(note) });
+            }
+        }
+        Ok(())
+    }
+
+    /// Edit the selected task's area fields as `key: value` lines in `$EDITOR`. A file with a
+    /// mistake is refused whole, with the line named, so nothing half-applies.
+    fn edit_fields(&mut self, app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
+        let Some(row) = app.state.selected_row() else {
+            app.state.notify("Nothing selected", true);
+            return Ok(());
+        };
+        let item = row.item.clone();
+        let area = item.area().to_string();
+        if item.task_uuid().is_none() {
+            app.state.notify(
+                format!(
+                    "{} is a forge item – area fields live on Taskwarrior tasks",
+                    item.reference
+                ),
+                true,
+            );
+            return Ok(());
+        }
+        if crate::fields::keys(&area).is_empty() {
+            let why = if area == "cooking" {
+                "a dish's attempts are its chunks, so cooking has no fields to edit".to_string()
+            } else {
+                format!(
+                    "{area} has no fields – projects under life.reading, life.painting or life.writing do"
+                )
+            };
+            app.state.notify(why, true);
+            return Ok(());
+        }
+        let text = crate::fields::editor_text(&item.title, &area, &item.planning.fields);
+        let Some(saved) = editor::edit_file(terminal, &text, ".txt")? else {
+            app.state
+                .notify("Fields backed out – nothing changed", false);
+            return Ok(());
+        };
+        match crate::fields::parse(&area, &item.planning.fields, &saved) {
+            Ok(changes) => app.apply_fields(&item, changes),
+            Err(e) => {
+                tracing::info!(task = %item.reference, area, error = %e, "fields file refused, so nothing is written");
+                app.state.notify(format!("Fields not saved: {e}"), true);
             }
         }
         Ok(())
@@ -484,18 +602,21 @@ impl Ui {
             Command::Approve => self.confirm(&app.state, "Approve", ForgeAction::Approve),
             Command::Unapprove => self.confirm(&app.state, "Unapprove", ForgeAction::Unapprove),
             Command::Merge => self.confirm(&app.state, "Merge", ForgeAction::Merge),
-            Command::MarkDone => app.perform(ForgeAction::MarkDone),
+            Command::MarkDone => self.mark_done(app, terminal)?,
             Command::Perform(action) => app.perform(action),
             Command::Filter => {
                 self.modal = Some(Modal::input(InputPurpose::Filter, app.state.filter.clone()))
             }
             Command::FilterEpic(epic) => app.state.set_epic_filter(epic),
+            Command::FilterArea(area) => app.state.set_area_filter(area),
             Command::ToggleDeferred => app.state.toggle_deferred(),
             Command::ToggleChunks => app.state.toggle_chunks(),
             Command::ToggleForge(name) => app.toggle_forge(name),
+            Command::ToggleArea(name) => app.toggle_area(name),
             Command::ClearFilters => {
                 app.state.set_filter(String::new());
                 app.state.set_epic_filter(None);
+                app.state.set_area_filter(None);
             }
             Command::Help => self.modal = Some(Modal::Help),
             Command::ShowParent => match app.state.selected_row() {
@@ -555,6 +676,7 @@ impl Ui {
                 }
             }
             Command::BreakDown => self.break_down(app, terminal)?,
+            Command::EditFields => self.edit_fields(app, terminal)?,
             Command::Delete if app.state.selected_row().is_some() => {
                 let row = app.state.selected_row().expect("checked above");
                 self.modal = Some(Modal::Confirm {
@@ -650,14 +772,63 @@ impl Ui {
             header,
         );
 
-        self.body = body;
+        let compact = body.width < self.compact_below;
+        if compact != self.compact {
+            debug!(
+                width = body.width,
+                threshold = self.compact_below,
+                compact,
+                "switched layout: compact shows one pane at a time because the terminal is narrower than [ui] compact_below"
+            );
+            self.compact = compact;
+        }
+        // Focus moves are worked out on the full layout even when compact, so the next pane
+        // along each direction is the same one key away it would be on a wide screen.
+        self.body = if compact {
+            Rect {
+                width: self.compact_below.max(body.width),
+                ..body
+            }
+        } else {
+            body
+        };
         let view = &mut self.views[self.current];
-        for (id, rect) in view.root.areas(body) {
+        let areas = if compact {
+            vec![(view.focus, body)]
+        } else {
+            view.root.areas(body)
+        };
+        let order = view.root.leaves();
+        let names: Vec<String> = order
+            .iter()
+            .map(|id| {
+                view.panes
+                    .get(id)
+                    .map_or_else(String::new, |p| short_title(&p.title(state)))
+            })
+            .collect();
+        for (id, rect) in areas {
             let focused = id == view.focus;
             let pane = view.panes.get_mut(&id).expect("layout and panes agree");
-            let block = Block::bordered()
+            let mut block = Block::bordered()
                 .title(format!(" {} ", pane.title(state)))
-                .border_style(if focused { theme::focus() } else { theme::dim() });
+                .border_style(if focused {
+                    theme::focus()
+                } else {
+                    theme::dim()
+                });
+            if compact && order.len() > 1 {
+                // Where this pane sits among the view's others, and what Tab reaches next.
+                let at = order.iter().position(|p| *p == id).unwrap_or(0);
+                let next = &names[(at + 1) % order.len()];
+                block = block.title(
+                    Line::styled(
+                        format!(" {}/{} · Tab {next} ", at + 1, order.len()),
+                        theme::dim(),
+                    )
+                    .right_aligned(),
+                );
+            }
             let inner = block.inner(rect);
             frame.render_widget(block, rect);
             pane.render(frame, inner, state);
@@ -670,14 +841,17 @@ impl Ui {
     }
 
     fn draw_footer(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {
-        let mut spans = match &state.tracking.running {
-            Some(i) => vec![Span::styled(
+        let mut spans = match (&state.tracking.running, state.time_mode) {
+            (_, TimeMode::Off) => vec![Span::raw(" ")],
+            (Some(i), _) => vec![Span::styled(
                 format!(" ⏱ {} {} ", i.title(), hm(i.duration())),
                 theme::tracking(),
             )],
-            None => vec![Span::styled(" not tracking ", theme::dim())],
+            (None, _) => vec![Span::styled(" not tracking ", theme::dim())],
         };
-        spans.push(Span::styled("│ ", theme::dim()));
+        if state.time_mode != TimeMode::Off {
+            spans.push(Span::styled("│ ", theme::dim()));
+        }
         if let Some(n) = self.count {
             spans.push(Span::styled(format!("{n}…  "), theme::key()));
         }

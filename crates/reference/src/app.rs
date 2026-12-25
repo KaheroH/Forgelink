@@ -8,6 +8,7 @@
 //! the same trace ID as the key that started it.
 
 mod planning;
+mod words;
 
 pub use planning::DayMove;
 
@@ -22,7 +23,7 @@ use tracing::{Instrument, Span, debug, info, info_span, warn};
 
 use crate::config::{Config, PlanConfig, TimeMode};
 use crate::forge::{self, Forge, ForgeAction};
-use crate::keys::Keymap;
+use crate::keys::{Action, Keymap};
 use crate::model::{Comment, Epic, WorkItem, merge_duplicates};
 use crate::next_steps::{self, NextStep};
 use crate::plan;
@@ -110,11 +111,13 @@ pub struct AppState {
     pub filter: String,
     /// URL of the epic the items list is narrowed to.
     pub epic_filter: Option<String>,
+    /// The area the items list is narrowed to, from Enter in the areas pane.
+    pub area_filter: Option<String>,
     /// Show items that are waiting or reviewed.
     pub show_deferred: bool,
     /// Show chunks in the items list as rows of their own, rather than folded into their issue.
     pub show_chunks: bool,
-    /// Reviews and hidden forges, as last saved.
+    /// Reviews, hidden forges and hidden areas, as last saved.
     pub saved: Saved,
     /// Shared rather than per pane, because the selection moves through rows in display order.
     pub items_sort: Sort<ItemSort>,
@@ -155,6 +158,30 @@ impl AppState {
         self.saved.hidden_forges.contains(name)
     }
 
+    /// The items list's progress cell for `item`: its area fields' short form, or for a dish,
+    /// its attempts. `None` when there's nothing to show.
+    pub fn area_progress(&self, item: &WorkItem) -> Option<String> {
+        if item.area() == "cooking" && item.planning.parent.is_none() && item.task_uuid().is_some()
+        {
+            let (count, last) = crate::fields::attempts(&self.rows, item.key());
+            return Some(crate::fields::cooking_progress(count, last));
+        }
+        item.planning.fields.progress()
+    }
+
+    pub fn area_hidden(&self, name: &str) -> bool {
+        self.saved.hidden_areas.contains(name)
+    }
+
+    /// Each area's open and today counts, hidden areas included so they can be shown again.
+    pub fn area_counts(&self) -> Vec<crate::area::Count> {
+        crate::area::counts(
+            &self.rows,
+            today(),
+            self.saved.hidden_areas.iter().map(String::as_str),
+        )
+    }
+
     pub fn deferred(&self, item: &WorkItem, today: NaiveDate) -> Option<Deferred> {
         if let Some(review) = self.saved.reviews.get(item.key())
             && review.lapsed(item, today).is_none()
@@ -164,11 +191,12 @@ impl AppState {
         item.is_waiting(today).then_some(Deferred::Waiting)
     }
 
-    /// Rows from forges that aren't hidden, ignoring every other filter.
-    fn shown_forge_rows(&self) -> impl Iterator<Item = &Row> {
+    /// Rows from forges and areas that aren't hidden, ignoring every other filter.
+    pub fn shown_rows(&self) -> impl Iterator<Item = &Row> {
         self.rows
             .iter()
             .filter(|r| !self.forge_hidden(&r.item.forge))
+            .filter(|r| !self.area_hidden(r.item.area()))
     }
 
     /// Rows matching every filter, in display order.
@@ -180,19 +208,24 @@ impl AppState {
         } else {
             plan::folded_chunks(&self.rows)
         };
-        self.shown_forge_rows()
+        self.shown_rows()
             .filter(|r| !r.item.is_done())
             .filter(|r| !folded.contains(r.item.key()))
             .filter(|r| self.epic_filter.is_none() || r.item.epic == self.epic_filter)
+            .filter(|r| {
+                self.area_filter
+                    .as_deref()
+                    .is_none_or(|area| r.item.area() == area)
+            })
             .filter(|r| self.show_deferred || self.deferred(&r.item, today).is_none())
             .filter(|r| r.matches(&needle))
             .collect()
     }
 
-    /// How many rows are waiting and how many reviewed, among forges that are shown.
+    /// How many rows are waiting and how many reviewed, among forges and areas that are shown.
     pub fn deferred_counts(&self) -> (usize, usize) {
         let today = today();
-        self.shown_forge_rows()
+        self.shown_rows()
             .filter_map(|r| self.deferred(&r.item, today))
             .fold((0, 0), |(w, r), d| match d {
                 Deferred::Waiting => (w + 1, r),
@@ -276,6 +309,15 @@ impl AppState {
 
     pub fn set_epic_filter(&mut self, epic: Option<String>) {
         self.epic_filter = epic;
+        self.fix_selection();
+    }
+
+    pub fn set_area_filter(&mut self, area: Option<String>) {
+        info!(
+            area = area.as_deref(),
+            "narrowed items to an area, or stopped narrowing"
+        );
+        self.area_filter = area;
         self.fix_selection();
     }
 
@@ -383,7 +425,7 @@ impl AppState {
         self.rows = merge_duplicates(all)
             .into_iter()
             .map(|item| Row {
-                steps: next_steps::suggest(&item),
+                steps: next_steps::suggest_with(&item, self.time_mode != TimeMode::Off),
                 priority: self.priorities.of(&item.labels),
                 item,
             })
@@ -466,6 +508,8 @@ pub enum Msg {
         key: String,
         result: Result<NaiveDate>,
     },
+    /// Writing notes counted after a Taskwarrior fetch; see `app::words`.
+    WordCounts(Vec<words::Counted>),
     /// A write finished. `refetch` names the forge whose data it changed.
     Done {
         result: Result<String>,
@@ -500,6 +544,8 @@ pub struct App {
     /// Plan writes queued or running. Taskwarrior isn't refetched until this is back to zero:
     /// a fetch between two writes would undo the second one on screen for a moment.
     writes_pending: usize,
+    /// The vault writing tasks' `note` paths are relative to. `None` turns word counts off.
+    vault: Option<std::path::PathBuf>,
 }
 
 /// A plan write waiting its turn.
@@ -530,26 +576,36 @@ impl App {
                 }
             }
         });
-        let watcher = {
+        let tracking_off = tracker.mode() == TimeMode::Off;
+        let watcher = if tracking_off {
+            info!("not watching timew's data because [taskwarrior] time is off");
+            None
+        } else {
             let tx = tx.clone();
-            tracker::timewarrior::watch(move || {
+            let watcher = tracker::timewarrior::watch(move || {
                 // The receiver only goes away on quit.
                 let _ = tx.send((Span::none(), Msg::TimewChanged));
-            })
-        };
-        let watcher = match watcher {
-            Ok(w) => Some(w),
-            Err(e) => {
-                warn!(error = %format!("{e:#}"), "polling tracking every 60 s because timew's data can't be watched");
-                None
+            });
+            match watcher {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    warn!(error = %format!("{e:#}"), "polling tracking every 60 s because timew's data can't be watched");
+                    None
+                }
             }
         };
+        let mut keys = Keymap::new(&cfg.keys)?;
+        if tracking_off {
+            info!("unbound the tracking keys because [taskwarrior] time is off");
+            keys.unbind(&[Action::Track, Action::StopTracking]);
+        }
         let state = AppState {
             forges: forges.iter().map(|f| ForgeState::new(f.name())).collect(),
             rows: vec![],
             selected: None,
             filter: String::new(),
             epic_filter: None,
+            area_filter: None,
             show_deferred: false,
             show_chunks: false,
             saved: store.load(today()),
@@ -566,7 +622,7 @@ impl App {
             comments: HashMap::new(),
             message: None,
             plan: cfg.plan.clone(),
-            keys: Keymap::new(&cfg.keys)?,
+            keys,
             grabbed: vec![],
             plan_day: Local::now().date_naive(),
         };
@@ -589,6 +645,18 @@ impl App {
             tw: Arc::new(Taskwarrior::new(&cfg.taskwarrior.tag)),
             writes,
             writes_pending: 0,
+            vault: match cfg.writing.vault_dir() {
+                Some((dir, from)) => {
+                    info!(vault = %dir.display(), from, "counting writing notes in this vault");
+                    Some(dir)
+                }
+                None => {
+                    info!(
+                        "word counts are off because neither [writing] vault nor $WRITING_VAULT is set"
+                    );
+                    None
+                }
+            },
         };
         app.refresh();
         app.refresh_tracking();
@@ -835,6 +903,24 @@ impl App {
         self.state.notify(format!("{name} items {what}"), false);
     }
 
+    pub fn toggle_area(&mut self, name: String) {
+        let hidden = !self.state.saved.hidden_areas.remove(&name);
+        if hidden {
+            self.state.saved.hidden_areas.insert(name.clone());
+        }
+        let rows = self
+            .state
+            .rows
+            .iter()
+            .filter(|r| r.item.area() == name)
+            .count();
+        info!(area = %name, hidden, rows, "toggled an area's rows");
+        self.save();
+        self.state.fix_selection();
+        let what = if hidden { "hidden" } else { "shown" };
+        self.state.notify(format!("{name} {what}"), false);
+    }
+
     fn save(&mut self) {
         if let Err(e) = self.store.save(&self.state.saved) {
             self.state.notify(format!("saving state: {e:#}"), true);
@@ -853,7 +939,7 @@ impl App {
         self.state.notify(format!("{}…", action.verb()), false);
         // Finishing the task being tracked stops the clock first. The Timewarrior hook would do
         // that on its own, but direct mode has nothing watching `task done`.
-        let stop_first = matches!(action, ForgeAction::MarkDone)
+        let stop_first = matches!(action, ForgeAction::MarkDone { .. })
             && item.task_uuid().is_some()
             && self.state.is_tracking(&item);
         let tracker = self.tracker.clone();
@@ -923,7 +1009,9 @@ impl App {
                 app.refresh_tracking();
                 app.load_day();
             });
-        } else if self.last_status.elapsed() >= STATUS_EVERY {
+        } else if self.last_status.elapsed() >= STATUS_EVERY
+            && self.state.time_mode != TimeMode::Off
+        {
             self.background("tracking poll", Self::refresh_tracking);
         }
         if self
@@ -966,6 +1054,9 @@ impl App {
                 if let Some(items) = fresh {
                     let tracker = self.tracker.clone();
                     self.spawn(async move { Msg::DatesSynced(tracker.sync_dates(&items).await) });
+                    if forge == forge::taskwarrior::NAME {
+                        self.count_words();
+                    }
                 }
             }
             Msg::Epics { forge, result } => {
@@ -984,6 +1075,7 @@ impl App {
                     }
                 }
             }
+            Msg::WordCounts(counted) => self.apply_word_counts(counted),
             Msg::DatesSynced(Ok(0)) => {}
             Msg::DatesSynced(Ok(n)) => self
                 .state

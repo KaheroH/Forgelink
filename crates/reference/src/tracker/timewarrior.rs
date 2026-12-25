@@ -77,8 +77,12 @@ pub fn parse_export(json: &str) -> Result<Vec<Interval>> {
 #[instrument(name = "timew", level = "debug", fields(peer = "timew"), err)]
 async fn run(args: &[&str]) -> Result<String> {
     let started = Instant::now();
+    debug!("starting timew");
+    // stdin is never the terminal: on first run timew asks "Create new database? (yes/no)" and
+    // would sit reading the keys meant for forgelink. With nothing to read it exits instead.
     let out = crate::trace::tag(&mut Command::new("timew"))
         .args(args)
+        .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output()
         .await

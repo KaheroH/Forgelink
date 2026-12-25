@@ -55,6 +55,8 @@ impl TokenSource {
         let out = crate::trace::tag(&mut Command::new("sh"))
             .arg("-c")
             .arg(&self.cmd)
+            // Never the terminal: a command that prompts would read forgelink's keys.
+            .stdin(std::process::Stdio::null())
             .output()
             .await
             .with_context(|| format!("running token_cmd `{}`", self.cmd))?;

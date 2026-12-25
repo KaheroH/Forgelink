@@ -22,8 +22,11 @@ use crate::model::{Comment, Epic, WorkItem};
 
 #[derive(Debug, Clone)]
 pub enum ForgeAction {
-    /// Finish a task. Only Taskwarrior does this; forges refuse it.
-    MarkDone,
+    /// Finish a task, annotating it with `note` first when there is one (a cooking attempt's
+    /// tasting note). Only Taskwarrior does this; forges refuse it.
+    MarkDone {
+        note: Option<String>,
+    },
     Comment(String),
     Approve,
     Unapprove,
@@ -33,7 +36,7 @@ pub enum ForgeAction {
 impl ForgeAction {
     pub fn verb(&self) -> &'static str {
         match self {
-            ForgeAction::MarkDone => "Marked done",
+            ForgeAction::MarkDone { .. } => "Marked done",
             ForgeAction::Comment(_) => "Commented on",
             ForgeAction::Approve => "Approved",
             ForgeAction::Unapprove => "Unapproved",

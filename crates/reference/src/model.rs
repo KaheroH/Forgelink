@@ -183,6 +183,8 @@ pub struct Planning {
     pub completed: Option<NaiveDate>,
     /// Documentation and the like, added with `L`, oldest first.
     pub links: Vec<Link>,
+    /// The area's own fields (a book's pages, a painting's medium, …), edited with `f`.
+    pub fields: crate::fields::AreaData,
 }
 
 /// A link saved on a task, kept as a Taskwarrior annotation `link: <url> <title>`. The prefix
@@ -231,6 +233,12 @@ impl WorkItem {
     /// The URL is the identity of an item: it is unique across forges and stable across fetches.
     pub fn key(&self) -> &str {
         &self.url
+    }
+
+    /// The area of my life this belongs to: `reading` for `life.reading.dune`, `coding` for
+    /// forge items and every other project. See `area::of`.
+    pub fn area(&self) -> &str {
+        crate::area::of(&self.project)
     }
 
     pub fn repo_name(&self) -> &str {

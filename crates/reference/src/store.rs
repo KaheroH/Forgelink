@@ -19,6 +19,8 @@ use crate::review::Review;
 pub struct Saved {
     /// Forge names whose items are hidden everywhere.
     pub hidden_forges: BTreeSet<String>,
+    /// Area names (`coding`, `reading`, …) whose rows are hidden everywhere.
+    pub hidden_areas: BTreeSet<String>,
     /// Keyed by `WorkItem::key`.
     pub reviews: BTreeMap<String, Review>,
 }
@@ -67,6 +69,7 @@ impl Store {
             reviews = saved.reviews.len(),
             expired,
             hidden_forges = ?saved.hidden_forges,
+            hidden_areas = ?saved.hidden_areas,
             "loaded saved state"
         );
         saved
@@ -110,6 +113,7 @@ mod tests {
         };
         let mut saved = Saved::default();
         saved.hidden_forges.insert("github".into());
+        saved.hidden_areas.insert("reading".into());
         saved.reviews.insert(
             "https://example.com/a/-/issues/1".into(),
             review("2026-12-09"),
@@ -121,6 +125,7 @@ mod tests {
 
         let loaded = store.load(today);
         assert_eq!(loaded.hidden_forges, saved.hidden_forges);
+        assert_eq!(loaded.hidden_areas, saved.hidden_areas);
         assert_eq!(
             loaded.reviews.keys().collect::<Vec<_>>(),
             ["https://example.com/a/-/issues/1"]

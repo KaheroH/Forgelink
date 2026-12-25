@@ -9,11 +9,13 @@ use ratatui::{
 use super::planning::{load, plan, today};
 use super::{Hint, Pane};
 use crate::app::{AppState, DayMove};
+use crate::config::Measure;
 use crate::keys::Action;
 use crate::plan::DaySummary;
 use crate::ui::{Command, theme};
 
-/// The week holding the plan's day, one column per day with its load against capacity.
+/// The week holding the plan's day, one column per day with its load against capacity, or its
+/// tasks done against planned when `[plan] measure = "tasks"`.
 pub struct Week;
 
 /// `███▒▒░░░`: done, still to do, free. Red all the way when the day is over capacity.
@@ -35,6 +37,18 @@ fn bar(day: &DaySummary, capacity: chrono::Duration, width: usize) -> Line<'stat
     ])
 }
 
+/// `███▒▒   `: done, then still to do, scaled to the week's busiest day so days compare.
+fn task_bar(day: &DaySummary, busiest: usize, width: usize) -> Line<'static> {
+    let cells = |n: usize| (n * width).div_ceil(busiest.max(1)).min(width);
+    let done = cells(day.done);
+    let open = cells(day.done + day.tasks).saturating_sub(done);
+    Line::from(vec![
+        Span::styled("█".repeat(done), theme::good()),
+        Span::styled("▒".repeat(open), theme::accent()),
+        Span::styled("░".repeat(width - done - open), theme::dim()),
+    ])
+}
+
 impl Pane for Week {
     fn title(&self, state: &AppState) -> String {
         let monday = state.plan_day
@@ -51,6 +65,8 @@ impl Pane for Week {
         let week = plan.week(state.plan_day);
         let columns = Layout::horizontal(week.iter().map(|_| Constraint::Fill(1))).split(area);
         let today = today();
+        let tasks = state.plan.measure == Measure::Tasks;
+        let busiest = week.iter().map(|d| d.done + d.tasks).max().unwrap_or(0);
         for (day, rect) in week.iter().zip(columns.iter()) {
             let mut name = Style::new();
             if day.date == today {
@@ -61,21 +77,35 @@ impl Pane for Week {
             }
             let width = rect.width.saturating_sub(1) as usize;
             let deadlines = plan.day(day.date).map_or(0, |d| d.deadlines.len());
-            let mut counts = format!("{} to do", day.tasks);
-            if day.done > 0 {
+            // Measured in tasks, the second line already has both counts.
+            let mut counts = match tasks {
+                false => format!("{} to do", day.tasks),
+                true => String::new(),
+            };
+            if day.done > 0 && !tasks {
                 counts.push_str(&format!(" ✓{}", day.done));
             }
             if deadlines > 0 {
                 counts.push_str(&format!(" ⚑{deadlines}"));
             }
+            let (measure, bar) = match tasks {
+                false => (
+                    Line::styled(
+                        format!("{}/{}", load(day.load), load(plan.capacity)),
+                        if day.over { theme::bad() } else { Style::new() },
+                    ),
+                    bar(day, plan.capacity, width),
+                ),
+                true => (
+                    Line::raw(format!("{}/{} done", day.done, day.done + day.tasks)),
+                    task_bar(day, busiest, width),
+                ),
+            };
             let lines = vec![
                 Line::styled(day.date.format("%a %d").to_string(), name),
-                Line::styled(
-                    format!("{}/{}", load(day.load), load(plan.capacity)),
-                    if day.over { theme::bad() } else { Style::new() },
-                ),
-                bar(day, plan.capacity, width),
-                Line::styled(counts, theme::dim()),
+                measure,
+                bar,
+                Line::styled(counts.trim_start().to_string(), theme::dim()),
             ];
             frame.render_widget(Paragraph::new(lines), *rect);
         }

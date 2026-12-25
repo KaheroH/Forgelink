@@ -16,6 +16,7 @@ use ratatui::{
 };
 
 use crate::app::{AppState, Row};
+use crate::config::Measure;
 use crate::keys::Action;
 use crate::plan::editor::{chunk_text, format_estimate};
 use crate::plan::{Entry, Plan};
@@ -125,13 +126,13 @@ impl Cursor {
             let highlighted = std::mem::take(&mut listing.lines[line]);
             listing.lines[line] =
                 highlighted.patch_style(Style::new().add_modifier(Modifier::REVERSED));
-            // Scroll just enough to keep the highlighted line in view.
-            let line = line as u16;
-            if line < self.offset {
-                self.offset = line;
-            } else if line >= self.offset + area.height {
-                self.offset = line + 1 - area.height;
-            }
+            // Keep 10 lines (headings count) above and below the highlight, like `scrolloff`.
+            self.offset = flowmap::scroll::offset(
+                self.offset.into(),
+                line,
+                listing.lines.len(),
+                area.height.into(),
+            ) as u16;
         }
         let max = (listing.lines.len() as u16).saturating_sub(area.height);
         self.offset = self.offset.min(max);
@@ -153,10 +154,12 @@ pub fn short_day(day: NaiveDate) -> String {
     day.format("%a %d").to_string()
 }
 
-/// Whether `row` comes from a hidden forge. Hidden rows stay on the plan, because the work is
-/// still scheduled, but they're drawn dimmed. A chunk counts as hidden when its issue's forge is.
+/// Whether `row` comes from a hidden forge or a hidden area. Hidden rows stay on the plan,
+/// because the work is still scheduled, but they're drawn dimmed. A chunk counts as hidden when
+/// its issue's forge is. Its area is its own, since chunks copy their parent's project.
 pub fn hidden(row: &Row, state: &AppState) -> bool {
-    from_hidden_forge(row, &state.rows, |forge| state.forge_hidden(forge))
+    state.area_hidden(row.item.area())
+        || from_hidden_forge(row, &state.rows, |forge| state.forge_hidden(forge))
 }
 
 fn from_hidden_forge(row: &Row, rows: &[Row], hidden: impl Fn(&str) -> bool) -> bool {
@@ -230,10 +233,12 @@ pub fn entry_line(e: &Entry, state: &AppState) -> Line<'static> {
         true => Span::styled(text.to_string(), theme::tracking()),
         false => Span::raw(text.to_string()),
     });
-    spans.push(Span::styled(
-        format!(" ~{}", format_estimate(e.estimate)),
-        theme::dim(),
-    ));
+    if state.plan.measure == Measure::Hours {
+        spans.push(Span::styled(
+            format!(" ~{}", format_estimate(e.estimate)),
+            theme::dim(),
+        ));
+    }
     spans.extend(elapsed(e.row, state));
     // A deadline on the very day the task is planned says nothing new – with nothing
     // scheduled, `due` is the do-date.
@@ -255,7 +260,7 @@ pub fn entry_line(e: &Entry, state: &AppState) -> Line<'static> {
 }
 
 /// A finished task, dimmed.
-pub fn done_line(e: &Entry) -> Line<'static> {
+pub fn done_line(e: &Entry, state: &AppState) -> Line<'static> {
     let item = &e.row.item;
     let text = match e.parent {
         Some(parent) => format!(
@@ -265,10 +270,13 @@ pub fn done_line(e: &Entry) -> Line<'static> {
         ),
         None => item.title.clone(),
     };
-    Line::styled(
-        format!("✓ {text} ~{}", format_estimate(e.estimate)),
-        theme::dim(),
-    )
+    match state.plan.measure {
+        Measure::Hours => Line::styled(
+            format!("✓ {text} ~{}", format_estimate(e.estimate)),
+            theme::dim(),
+        ),
+        Measure::Tasks => Line::styled(format!("✓ {text}"), theme::dim()),
+    }
 }
 
 /// Something due on a day it isn't planned for.

@@ -1,6 +1,6 @@
 # forgelink
 
-A TUI that pulls my issues and merge requests from git forges, shows each as a task with its status and a suggested next step, and starts Taskwarrior/Timewarrior tracking on whatever I pick.
+A TUI that pulls my issues and merge requests from git forges, shows each as a task with its status and a suggested next step, and starts Taskwarrior/Timewarrior tracking on whatever I pick. Tasks from the rest of life (reading, painting, cooking, writing) sit alongside them in areas of their own.
 
 ## Layout
 
@@ -82,6 +82,8 @@ uda.forgeurl.label=Forge URL
 
 With the `on-modify.timewarrior` hook installed (it is, in `~/.task/hooks`), `task start` already starts a Timewarrior interval, so forgelink only drives Taskwarrior. Without it, forgelink runs `timew start`/`stop` itself. `time = "auto"` picks between the two.
 
+`time = "off"` turns tracking off entirely: `timew` is never run, `s`/`S` are unbound (so their hints and help lines go), and the footer and detail pane leave time out. Every child process gets `/dev/null` as stdin either way. A `timew` with no database asks "Create new database? (yes/no)", and with the terminal as its stdin it used to swallow every key.
+
 Timewarrior is the truth about time. The footer timer is its open interval, and the detail pane's "today" is the sum of today's intervals for that item, so `timew move`, `retag`, `delete`, `track` or a plain `timew start` all show up within a moment. forgelink watches Timewarrior's data directory rather than polling it, and re-reads every minute regardless.
 
 How does an interval know which item it belongs to? By tag. Whenever forgelink starts tracking, it makes sure the interval carries the item's reference (`infra!412`) as a tag of its own, which survives the title changing on the forge and is short enough to type: `timew track 9:00 - 10:30 infra!412`. Intervals from before that tag existed still count, because their description tag starts with the reference. Plain tasks are matched by their description, since `task 4` shifts as other tasks complete. When no tag names an item, the running interval is pinned on Taskwarrior's active task instead.
@@ -104,7 +106,7 @@ As with `forgeurl`, they're defined through `rc.` overrides, so `.taskrc` needs 
 
 The view has four panes:
 
-- `week`: Monday to Friday of the plan's day, plus any weekend day with something on it. Each day shows its load against capacity, and a bar of done (`█`), still to do (`▒`) and free (`░`), red when the day is over.
+- `week`: Monday to Friday of the plan's day, plus any weekend day with something on it. Each day shows its load against capacity, and a bar of done (`█`), still to do (`▒`) and free (`░`), red when the day is over. With `[plan] measure = "tasks"` a day reads `2/5 done` instead, its bar is scaled to the week's busiest day, and estimates disappear from task lines.
 - `day`: one day's tasks in order, what's due that day, and what got done, dimmed. On today it starts with what's carried over: anything still open from an earlier day, until it's moved or done.
 - `agenda`: every day after today that has tasks or deadlines.
 - `backlog`: unscheduled chunks, issues and MRs with no chunks yet (`break down`), and review requests, nearest deadline first. Deadlines within `warn_days` with nothing scheduled are red.
@@ -122,9 +124,62 @@ Deleting a line deletes that chunk. The status bar counts them and the log has e
 
 `L` links the selected task to documentation, or anything else worth having to hand: type the URL, then a title if you like. The link is saved as a Taskwarrior annotation, `link: <url> <title>`, so `task annotate <id> -- "link: https://… Title"` adds one from the command line too. Ordinary notes that merely contain a URL aren't links. Links show in the detail pane, and in the popup Enter opens on a plan task, where `1`–`9` open them.
 
+A GitHub issue's sub-issues are its chunks too. Each listed issue with any has them fetched, open and closed, assigned to me or not. They fold and count like chunk tasks, and a closed one is done on the day it closed. Putting a sub-issue on a day gives it a chunk task of its own, under the sub-issue.
+
 In the Work view, chunks fold into their issue and a chunks column shows progress (`1/4 · Wed 16`, the next day one is planned). `C` lists them as rows of their own. A chunk whose issue isn't on the list stays visible either way.
 
 The `[plan]` table sets the daily capacity, the default estimate, `warn_days`, and how many days of finished tasks to fetch (`cargo ref config --example` documents each).
+
+## Life areas
+
+Tasks outside coding live in Taskwarrior under `life.<area>.<slug>` projects: `life.reading.dune`, `life.cooking.miso`. The second part is the area. Forge items and every other project count as `coding`. The `areas` pane lists each area with its open and today counts: `Space` hides an area everywhere (its tasks stay on the plan, dimmed), and `Enter` narrows the items list to it.
+
+Some areas carry fields of their own, stored as UDAs and edited with `f` in `$EDITOR`, one `key: value` per line (an empty value clears it):
+
+- reading: `author`, `pages_total`, `page`, shown as `p. 142/412`
+- painting: `medium`, `size`, `reference`, shown as `oil · 40×50`
+- writing: `note` (a path in the vault), `words_target`, and `words`, shown as `1,240/3,000 w`
+
+A count that isn't a whole number is refused with its line, and nothing is written. The items list shows these in a progress column, and the detail pane lists them all.
+
+`words` is computed. After each fetch, forgelink counts the body prose of each writing task's note (code blocks, front matter, footnotes, images, HTML and callout markers left out) and writes `words` only when the count changed. The vault is `[writing] vault`, or `$WRITING_VAULT` when that's unset.
+
+Cooking has no fields. A dish is the parent task and each cook is a chunk of it, so the dish shows `3 attempts · Dec 20`. `d` on an attempt opens `$EDITOR` for a tasting note, which is saved as an annotation before the task is done. An empty note finishes it without one, and quitting the editor with an error leaves it open.
+
+The `done` pane is the history side: what was finished in the last `[plan] history_days`, by day, each day headed with its count and how it splits across areas (`Thu 24 Dec · 2 done · cooking 1 · reading 1`).
+
+A layout for this, with the work tabs swapped out:
+
+```toml
+[plan]
+measure = "tasks"
+
+[taskwarrior]
+time = "off"
+
+[[view]]
+name = "Areas"
+layout = { split = "row", children = [
+  { pane = "areas", weight = 3 },
+  { pane = "items", weight = 4 },
+  { pane = "detail", weight = 3 },
+] }
+
+[[view]]
+name = "Done"
+layout = { split = "row", children = [{ pane = "done", weight = 3 }, { pane = "detail", weight = 2 }] }
+```
+
+## Small screens and phones
+
+Below `[ui] compact_below` columns (100 by default), a view shows one pane at a time, full size, with its place and the next pane in the corner (`1/3 · Tab Detail`). `Tab` and the `C-h C-n C-e C-i` focus keys move between panes as if the screen were wide. Below 80 columns the items list drops its chunks and next-step columns, which stay in the detail pane.
+
+On my machines the rest is NixOS config (`KaheroH/nixos`):
+
+- `modules/taskwarrior-sync`: a TaskChampion sync server on htpc, reachable only over Tailscale, and every personal host syncing to it every five minutes. The encryption secret comes from sops.
+- `modules/forgelink`: forgelink and the config above on htpc and nixos, with GitHub through `gh auth token`.
+
+From the phone, over Tailscale: `ssh htpc -t forgelink`.
 
 ## Reviewing and hiding
 
@@ -146,7 +201,7 @@ Priority comes from labels, through the `[priority]` table in the config. Withou
 
 ## Keys
 
-`?` in the app lists them all, with whatever keys are actually bound. The defaults suit classic Colemak, so `h`/`n`/`e`/`i` move left/down/up/right, where QWERTY's `h`/`j`/`k`/`l` sit. Arrows, PageUp/PageDown and Home/End always work too. The ones worth knowing up front:
+Every list keeps 10 rows visible above and below the cursor, like vim's `scrolloff=10`, and scrolls only once the cursor comes inside that margin (fewer rows on a pane under 21 rows, so the cursor stays centred). `?` in the app lists them all, with whatever keys are actually bound. The defaults suit classic Colemak, so `h`/`n`/`e`/`i` move left/down/up/right, where QWERTY's `h`/`j`/`k`/`l` sit. Arrows, PageUp/PageDown and Home/End always work too. The ones worth knowing up front:
 
 ```
 h n e i  left / down / up / right                  g / G  top / bottom
@@ -159,8 +214,9 @@ T        group by type (MRs, issues, tasks), keeping the sort within groups
 _        show/hide column headers                  Esc   clear filter and epic
 R        reviewed: hide until tomorrow (3R three days, 0R pick a date)
 W        show waiting and reviewed items           C     list or fold chunks
-Space    (forges) hide a forge's items
-Enter    (epics) narrow items to the epic
+Space    (forges, areas) hide a forge's or area's items
+Enter    (epics, areas) narrow items to the epic or area
+f        edit the task's area fields in $EDITOR
 t        plan today                                 h / i  (week, day) previous / next day
 H / I    move a day earlier / later                 N / E  reorder down / up
 x        grab (several)                             p     drop after the cursor, or on the day

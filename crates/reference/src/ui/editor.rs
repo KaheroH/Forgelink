@@ -28,6 +28,33 @@ pub fn edit_text(terminal: &mut DefaultTerminal, header: &str) -> Result<Option<
     Ok((!text.is_empty()).then_some(text))
 }
 
+/// What came back from `edit_note`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Note {
+    /// The editor exited with an error.
+    BackedOut,
+    /// Saved with nothing but the instructions.
+    Empty,
+    Text(String),
+}
+
+/// Like `edit_text`, but tells an empty save apart from backing out, for when the two mean
+/// different things (finish without a note, or don't finish at all).
+#[instrument(skip(terminal), err)]
+pub fn edit_note(terminal: &mut DefaultTerminal, header: &str) -> Result<Note> {
+    let initial = format!("\n\n{MARKER} {header}\n     This block is removed. -->\n");
+    let Some(text) = edit_file(terminal, &initial, ".md")? else {
+        return Ok(Note::BackedOut);
+    };
+    let text = strip_marker(&text);
+    debug!(chars = text.len(), "editor closed");
+    Ok(if text.is_empty() {
+        Note::Empty
+    } else {
+        Note::Text(text)
+    })
+}
+
 /// Edit `initial` in a file ending in `suffix` and return what was saved, or `None` when the
 /// editor exits with an error (`:cq` in vim), which is how to back out.
 #[instrument(skip(terminal, initial), fields(bytes = initial.len()), err)]

@@ -11,7 +11,7 @@
 pub mod taskwarrior;
 pub mod timewarrior;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use chrono::{Local, NaiveDate};
 use tracing::{debug, info, instrument};
 
@@ -121,6 +121,14 @@ impl Tracker {
 
     #[instrument(skip(self), err)]
     pub async fn status(&self) -> Result<Status> {
+        if self.mode == TimeMode::Off {
+            debug!("no tracking status to read because [taskwarrior] time is off");
+            return Ok(Status {
+                running: None,
+                active_task: None,
+                today: vec![],
+            });
+        }
         let (running, active, today) = tokio::try_join!(
             timewarrior::active(),
             self.tw.active(),
@@ -145,7 +153,12 @@ impl Tracker {
 
     #[instrument(skip(self), err)]
     pub async fn day_log(&self, date: NaiveDate) -> Result<DayLog> {
-        let (intervals, ours) = tokio::try_join!(timewarrior::day(date), self.tw.ours())?;
+        let (intervals, ours) = if self.mode == TimeMode::Off {
+            // Notes only: they're Taskwarrior annotations, and timew isn't run.
+            (vec![], self.tw.ours().await?)
+        } else {
+            tokio::try_join!(timewarrior::day(date), self.tw.ours())?
+        };
         let mut notes: Vec<Note> = ours
             .into_iter()
             .flat_map(|task| {
@@ -195,6 +208,9 @@ impl Tracker {
     /// Start tracking `item`, or stop if `tracked` says it's what's already running.
     #[instrument(skip(self, item), fields(item = %item.reference), err)]
     pub async fn toggle(&self, item: &WorkItem, tracked: bool) -> Result<String> {
+        if self.mode == TimeMode::Off {
+            bail!("time tracking is off ([taskwarrior] time = \"off\")");
+        }
         if tracked {
             info!("stopping because the item is what's running");
             self.stop().await?;
@@ -230,6 +246,9 @@ impl Tracker {
     /// Stop the clock, whichever way it was started.
     #[instrument(skip(self), err)]
     pub async fn stop(&self) -> Result<String> {
+        if self.mode == TimeMode::Off {
+            bail!("time tracking is off ([taskwarrior] time = \"off\")");
+        }
         let active = self.tw.active().await?;
         for task in &active {
             self.tw.stop(task.uuid).await?;
@@ -256,7 +275,7 @@ impl Tracker {
     pub async fn annotate(&self, item: &WorkItem, text: &str, tracked: bool) -> Result<String> {
         let task = self.tw.find_or_create(item).await?;
         self.tw.annotate(task.uuid, text).await?;
-        if tracked {
+        if tracked && self.mode != TimeMode::Off {
             timewarrior::annotate_active(text).await?;
         }
         Ok(format!("Noted on {}", item.reference))

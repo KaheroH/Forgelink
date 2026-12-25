@@ -9,7 +9,9 @@
 //! `trace` sits beside them all: logging, and the trace ID each user action carries.
 
 mod app;
+mod area;
 mod config;
+mod fields;
 mod forge;
 mod keys;
 mod model;
@@ -21,6 +23,7 @@ mod store;
 mod trace;
 mod tracker;
 mod ui;
+mod wordcount;
 
 use std::path::{Path, PathBuf};
 
@@ -105,7 +108,13 @@ fn run(command: Option<Cmd>, path: &Path, flow: flowmap::Flow) -> Result<()> {
         cfg.views.clone()
     };
     drop((span, startup));
-    ui::run(&mut app, &views, flow, cfg.ui.background)
+    ui::run(
+        &mut app,
+        &views,
+        flow,
+        cfg.ui.background,
+        cfg.ui.compact_below,
+    )
 }
 
 async fn list(cfg: &config::Config) -> Result<()> {
