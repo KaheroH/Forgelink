@@ -4,6 +4,7 @@ use ratatui::{Frame, layout::Rect, text::Line};
 use super::planning::{Cursor, Listing, deadline_line, entry_line, heading, load, plan};
 use super::{Hint, Pane};
 use crate::app::{AppState, DayMove};
+use crate::config::Measure;
 use crate::keys::Action;
 use crate::plan::is_weekend;
 use crate::ui::{Command, theme};
@@ -25,20 +26,19 @@ fn listing(state: &AppState) -> (Listing, Vec<NaiveDate>) {
         }
         let summary = plan.summary(day.date);
         let style = match () {
-            _ if summary.over => theme::bad(),
+            _ if summary.over && state.plan.measure == Measure::Hours => theme::bad(),
             _ if is_weekend(day.date) => theme::warn(),
             _ => theme::accent(),
         };
         if !out.lines.is_empty() {
             out.push(Line::default());
         }
+        let measure = match state.plan.measure {
+            Measure::Hours => format!("{}/{}", load(summary.load), load(plan.capacity)),
+            Measure::Tasks => format!("{}/{} done", summary.done, summary.done + summary.tasks),
+        };
         out.push(heading(
-            format!(
-                "{} · {}/{}",
-                day.date.format("%a %d %b"),
-                load(summary.load),
-                load(plan.capacity)
-            ),
+            format!("{} · {measure}", day.date.format("%a %d %b")),
             style,
         ));
         for e in &day.entries {

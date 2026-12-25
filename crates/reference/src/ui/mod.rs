@@ -108,6 +108,8 @@ pub enum Command {
     SaveLink(String),
     BreakDown,
     EditFields,
+    /// Sub-issues onto the plan on their Project start date.
+    PlanFromProject,
     Delete,
     DeleteTask(String),
     FocusNext,
@@ -677,6 +679,7 @@ impl Ui {
             }
             Command::BreakDown => self.break_down(app, terminal)?,
             Command::EditFields => self.edit_fields(app, terminal)?,
+            Command::PlanFromProject => app.plan_from_project(),
             Command::Delete if app.state.selected_row().is_some() => {
                 let row = app.state.selected_row().expect("checked above");
                 self.modal = Some(Modal::Confirm {

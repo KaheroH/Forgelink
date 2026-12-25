@@ -8,7 +8,9 @@
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use std::collections::HashMap;
+
+use chrono::{DateTime, NaiveDate, Utc};
 use futures::{StreamExt, stream};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
@@ -22,6 +24,11 @@ use crate::model::*;
 
 pub struct GitHub {
     name: String,
+    /// Where GraphQL is, relative to the REST base: `/graphql` on github.com, and
+    /// `/api/graphql` beside `/api/v3` on GitHub Enterprise (`..` is resolved by the URL parser).
+    graphql: &'static str,
+    /// Set once a missing Project scope has been warned about, so each refresh doesn't repeat it.
+    dates_warned: std::sync::atomic::AtomicBool,
     api: Api,
     me: OnceCell<String>,
 }
@@ -65,6 +72,60 @@ struct SearchItem {
     closed_at: Option<DateTime<Utc>>,
     /// Issues only; absent on older GitHub Enterprise.
     sub_issues_summary: Option<SubIssues>,
+}
+
+/// The Project fields `P` plans from. These are the names GitHub's roadmap template uses.
+const START_FIELD: &str = "Start date";
+const DUE_FIELD: &str = "Target date";
+
+const DATES_FRAGMENT: &str = "fragment dates on Issue { projectItems(first: 10) { nodes { fieldValues(first: 30) { nodes { ... on ProjectV2ItemFieldDateValue { date field { ... on ProjectV2FieldCommon { name } } } } } } } }";
+
+#[derive(Deserialize)]
+struct GraphQl {
+    data: Option<serde_json::Map<String, serde_json::Value>>,
+    errors: Option<Vec<GraphQlError>>,
+}
+
+#[derive(Deserialize)]
+struct GraphQlError {
+    message: String,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct ProjectDates {
+    start: Option<NaiveDate>,
+    target: Option<NaiveDate>,
+}
+
+impl ProjectDates {
+    /// The first Project that sets each field wins, for an issue on more than one.
+    fn from_issue(issue: &serde_json::Value) -> Self {
+        let mut dates = ProjectDates::default();
+        let values = issue["projectItems"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|item| {
+                item["fieldValues"]["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            });
+        for v in values {
+            let (Some(name), Some(date)) = (v["field"]["name"].as_str(), v["date"].as_str()) else {
+                continue;
+            };
+            let Ok(date) = date.parse::<NaiveDate>() else {
+                continue;
+            };
+            match name {
+                START_FIELD => dates.start = dates.start.or(Some(date)),
+                DUE_FIELD => dates.target = dates.target.or(Some(date)),
+                _ => {}
+            }
+        }
+        dates
+    }
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -116,12 +177,14 @@ struct IssueComment {
 impl GitHub {
     pub fn new(cfg: &ForgeConfig) -> Result<Self> {
         // Item links come from the API's own `html_url`, so only the API base is needed.
-        let api = match cfg.host.as_deref() {
-            None | Some("github.com") => "https://api.github.com".into(),
-            Some(host) => format!("{}/api/v3", base_url(host)),
+        let (api, graphql) = match cfg.host.as_deref() {
+            None | Some("github.com") => ("https://api.github.com".into(), "/graphql"),
+            Some(host) => (format!("{}/api/v3", base_url(host)), "/../graphql"),
         };
         Ok(GitHub {
             name: cfg.name.clone(),
+            graphql,
+            dates_warned: Default::default(),
             api: Api::new(api, &cfg.token_cmd, HEADERS, "github")?,
             me: OnceCell::new(),
         })
@@ -191,6 +254,94 @@ impl GitHub {
             done, "sub-issues fetched as chunks of their parent"
         );
         items
+    }
+
+    /// Each issue's Project `Start date` and `Target date`, keyed by `(owner/repo, number)`.
+    /// One GraphQL request per 100 issues, each issue under an alias. Needs `read:project`.
+    #[instrument(skip_all, fields(issues = issues.len(), peer = "github"), err)]
+    async fn project_dates(
+        &self,
+        issues: &[(String, u64)],
+    ) -> Result<HashMap<(String, u64), ProjectDates>> {
+        let mut out = HashMap::new();
+        for batch in issues.chunks(100) {
+            let mut query = String::from("query {");
+            for (i, (repo, number)) in batch.iter().enumerate() {
+                let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+                query.push_str(&format!(
+                    " i{i}: repository(owner: {owner:?}, name: {name:?}) {{ issue(number: {number}) {{ ...dates }} }}"
+                ));
+            }
+            query.push_str(&format!(" }} {DATES_FRAGMENT}"));
+            let resp: GraphQl = self
+                .api
+                .send(
+                    reqwest::Method::POST,
+                    self.graphql,
+                    Some(&json!({ "query": query })),
+                )
+                .await?
+                .json()
+                .await?;
+            if let Some(errors) = &resp.errors {
+                let first = errors.first().map_or("", |e| e.message.as_str());
+                if resp.data.is_none() {
+                    bail!("GraphQL refused the Project query: {first}");
+                }
+                debug!(
+                    errors = errors.len(),
+                    first, "GraphQL answered with some errors; using what came back"
+                );
+            }
+            let data = resp.data.unwrap_or_default();
+            for (i, key) in batch.iter().enumerate() {
+                let issue = data
+                    .get(&format!("i{i}"))
+                    .and_then(|repo| repo.get("issue"))
+                    .filter(|v| !v.is_null());
+                if let Some(issue) = issue {
+                    out.insert(key.clone(), ProjectDates::from_issue(issue));
+                }
+            }
+        }
+        let dated = out
+            .values()
+            .filter(|d| d.start.is_some() || d.target.is_some())
+            .count();
+        debug!(dated, "read Project dates");
+        Ok(out)
+    }
+
+    /// Fills in each issue's Project start and, from `Target date`, its due date. Without
+    /// Project access the items stay as they were and the fetch goes on.
+    async fn apply_project_dates(&self, items: &mut [WorkItem]) {
+        use std::sync::atomic::Ordering;
+        let keys: Vec<(String, u64)> = items
+            .iter()
+            .filter(|i| i.kind == ItemKind::Issue)
+            .map(|i| (i.remote.project.clone(), i.remote.number))
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let dates = match self.project_dates(&keys).await {
+            Ok(dates) => dates,
+            Err(e) => {
+                if !self.dates_warned.swap(true, Ordering::Relaxed) {
+                    warn!(error = %format!("{e:#}"), "left GitHub issues without Project dates because they couldn't be read; `gh auth refresh -s read:project` grants the scope");
+                }
+                return;
+            }
+        };
+        for item in items.iter_mut().filter(|i| i.kind == ItemKind::Issue) {
+            let Some(d) = dates.get(&(item.remote.project.clone(), item.remote.number)) else {
+                continue;
+            };
+            item.planning.project_start = d.start;
+            if d.target.is_some() {
+                item.due_date = d.target;
+            }
+        }
     }
 
     fn search_item(&self, item: SearchItem, roles: Vec<Role>) -> WorkItem {
@@ -395,7 +546,9 @@ impl Forge for GitHub {
         // copy when the two merge, since the search copy's planning is empty.
         items.extend(issues.into_iter().map(|(item, _)| item));
         items.extend(chunks);
-        Ok(merge_duplicates(items))
+        let mut items = merge_duplicates(items);
+        self.apply_project_dates(&mut items).await;
+        Ok(items)
     }
 
     #[instrument(skip_all, fields(forge = self.name(), item = %item.reference, action = action.verb()), err)]
@@ -466,5 +619,36 @@ impl Forge for GitHub {
                 created_at: c.created_at,
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_dates_take_start_and_target_from_the_first_project_that_sets_them() {
+        let issue = json!({ "projectItems": { "nodes": [
+            { "fieldValues": { "nodes": [
+                {},
+                { "date": "2027-02-02", "field": { "name": "Start date" } },
+                { "date": "2026-12-01", "field": { "name": "Something else" } },
+            ] } },
+            { "fieldValues": { "nodes": [
+                { "date": "2027-03-01", "field": { "name": "Start date" } },
+                { "date": "2027-02-05", "field": { "name": "Target date" } },
+            ] } },
+        ] } });
+        assert_eq!(
+            ProjectDates::from_issue(&issue),
+            ProjectDates {
+                start: Some("2027-02-02".parse().unwrap()),
+                target: Some("2027-02-05".parse().unwrap()),
+            }
+        );
+        assert_eq!(
+            ProjectDates::from_issue(&json!({})),
+            ProjectDates::default()
+        );
     }
 }

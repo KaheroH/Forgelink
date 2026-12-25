@@ -112,9 +112,119 @@ impl App {
             .map(|r| &r.item)
     }
 
+    /// `P`: put sub-issues on the plan on their Project start date, as chunks. On an issue
+    /// with sub-issues that means each open one; on a sub-issue, just that one. One already
+    /// planned (it has a scheduled chunk) is left where it is, and one without a Project start
+    /// has nowhere to go; the status line counts both.
+    #[tracing::instrument(skip(self))]
+    pub fn plan_from_project(&mut self) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        let rows = &self.state.rows;
+        let subs: Vec<&WorkItem> = rows
+            .iter()
+            .map(|r| &r.item)
+            .filter(|i| i.planning.parent.as_deref() == Some(item.key()))
+            .filter(|i| i.task_uuid().is_none() && !i.is_done())
+            .collect();
+        let targets: Vec<&WorkItem> = if !subs.is_empty() {
+            subs
+        } else if item.planning.parent.is_some() && item.task_uuid().is_none() {
+            rows.iter()
+                .map(|r| &r.item)
+                .filter(|i| i.key() == item.key())
+                .collect()
+        } else {
+            info!(item = %item.reference, "nothing to plan from Project dates because the item has no open sub-issues and isn't one");
+            self.state.notify(
+                format!("{} has no open sub-issues to plan", item.reference),
+                true,
+            );
+            return;
+        };
+        // A sub-issue counts as planned once any of its open chunk tasks is on a day.
+        let planned = |key: &str| {
+            rows.iter().any(|r| {
+                r.item.planning.parent.as_deref() == Some(key)
+                    && r.item.task_uuid().is_some()
+                    && !r.item.is_done()
+                    && r.item.planning.scheduled.is_some()
+            })
+        };
+        let mut by_day: std::collections::BTreeMap<NaiveDate, Vec<String>> = Default::default();
+        let (mut already, mut undated) = (0, 0);
+        for t in &targets {
+            match t.planning.project_start {
+                _ if planned(t.key()) => {
+                    debug!(item = %t.reference, "left as is because it's already planned");
+                    already += 1;
+                }
+                None => {
+                    debug!(item = %t.reference, "skipped because it has no Project start date");
+                    undated += 1;
+                }
+                Some(day) => by_day.entry(day).or_default().push(t.key().to_string()),
+            }
+        }
+        let placed: usize = by_day.values().map(Vec::len).sum();
+        info!(
+            item = %item.reference,
+            targets = targets.len(),
+            placed,
+            already,
+            undated,
+            days = by_day.len(),
+            "planning sub-issues on their Project start dates"
+        );
+        let range = match (by_day.keys().next(), by_day.keys().last()) {
+            (Some(a), Some(b)) if a != b => format!(" on {}–{}", day_name(*a), day_name(*b)),
+            (Some(a), _) => format!(" on {}", day_name(*a)),
+            _ => String::new(),
+        };
+        let mut message = format!("Planned {}{range}", plural(placed, "sub-issue"));
+        if already > 0 {
+            message.push_str(&format!(" · {already} already planned, left as is"));
+        }
+        if undated > 0 {
+            message.push_str(&format!(" · {undated} without a Project start"));
+        }
+        // One write for every day, so the status line ends on this summary rather than on
+        // whichever day's write finished last.
+        let mut steps = vec![];
+        for (day, keys) in by_day {
+            steps.extend(self.move_steps(&keys, Some(day), None).0);
+        }
+        if steps.is_empty() {
+            self.state.notify(message, true);
+        } else {
+            self.write_steps(steps, message);
+        }
+    }
+
     /// Put `keys` on `day` at position `at` among its tasks (the end when `None`), or take them
     /// off the plan when `day` is `None`. Forge items put on a day become chunks.
     pub fn move_to(&mut self, keys: &[String], day: Option<NaiveDate>, at: Option<usize>) {
+        let (steps, moved) = self.move_steps(keys, day, at);
+        if moved == 0 {
+            self.state.notify("Nothing there to move", true);
+            return;
+        }
+        let done = match day {
+            Some(day) => format!("Moved {} to {}", plural(moved, "task"), day_name(day)),
+            None => format!("Unscheduled {}", plural(moved, "task")),
+        };
+        self.write_steps(steps, done);
+    }
+
+    /// What moving `keys` writes, with the rows already patched to match, and how many of
+    /// the steps are the moves themselves (the rest renumber the day's other tasks).
+    fn move_steps(
+        &mut self,
+        keys: &[String],
+        day: Option<NaiveDate>,
+        at: Option<usize>,
+    ) -> (Vec<(String, Step)>, usize) {
         let orders: HashMap<String, f64> = match day {
             Some(day) => {
                 let plan = Plan::build(&self.state.rows, today(), &self.state.plan);
@@ -180,8 +290,7 @@ impl App {
             }
         }
         if moved == 0 {
-            self.state.notify("Nothing there to move", true);
-            return;
+            return (vec![], 0);
         }
         debug!(
             moved,
@@ -203,10 +312,11 @@ impl App {
                 });
             }
         }
-        let done = match day {
-            Some(day) => format!("Moved {} to {}", plural(moved, "task"), day_name(day)),
-            None => format!("Unscheduled {}", plural(moved, "task")),
-        };
+        (steps, moved)
+    }
+
+    /// Queue `steps` as one write, reporting `done` once they've all gone through.
+    fn write_steps(&mut self, steps: Vec<(String, Step)>, done: String) {
         let tw = self.tw.clone();
         self.plan_write(async move {
             for (key, step) in steps {

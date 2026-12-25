@@ -272,6 +272,10 @@ impl Pane for Detail {
         if let Some(due) = item.due_date {
             lines.push(field("due", due.format("%a %d %b %Y").to_string()));
         }
+        if let Some(start) = item.planning.project_start {
+            // The Project's Start date: where P puts it on the plan.
+            lines.push(field("planned", start.format("%a %d %b %Y").to_string()));
+        }
         lines.extend(planning_lines(row, state));
         lines.extend(link_lines(item));
         if !item.labels.is_empty() {

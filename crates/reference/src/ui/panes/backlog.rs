@@ -82,6 +82,7 @@ impl Pane for Backlog {
             (&[Action::ScheduleAt], "date"),
             (&[Action::Grab], "grab"),
             (&[Action::ShiftLater], "tomorrow"),
+            (&[Action::PlanFromProject], "plan subs"),
         ]
     }
 }

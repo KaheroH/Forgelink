@@ -77,6 +77,8 @@ pub enum Action {
     BreakDown,
     /// Edit the selected task's area fields (a book's pages, a painting's medium) in `$EDITOR`.
     EditFields,
+    /// Put sub-issues on the plan on their GitHub Project start date.
+    PlanFromProject,
     Delete,
     /// Save a link (documentation, say) on the selected task, as an annotation.
     AddLink,
@@ -155,6 +157,7 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::Estimate, &["~"]),
     (Action::BreakDown, &["b"]),
     (Action::EditFields, &["f"]),
+    (Action::PlanFromProject, &["P"]),
     (Action::Delete, &["D"]),
     (Action::AddLink, &["L"]),
     (Action::ToggleFlow, &["F"]),
