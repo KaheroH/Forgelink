@@ -32,10 +32,14 @@ impl Areas {
 
 impl Pane for Areas {
     fn title(&self, state: &AppState) -> String {
-        match state.saved.hidden_areas.len() {
-            0 => "Areas".into(),
+        let mut title = match state.saved.hidden_areas.len() {
+            0 => "Areas".to_string(),
             n => format!("Areas · {n} hidden"),
+        };
+        if state.area_filter.is_some() {
+            title.push_str(" · items narrowed, Enter again to undo");
         }
+        title
     }
 
     fn render(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {
@@ -56,7 +60,9 @@ impl Pane for Areas {
                     (false, true) => theme::dim(),
                     (false, false) => Style::new(),
                 };
+                let narrowed = state.area_filter.as_deref() == Some(c.name.as_str());
                 let mut spans = vec![
+                    Span::styled(if narrowed { "▸ " } else { "  " }, theme::accent()),
                     Span::styled(format!("{:<width$}", c.name), name_style),
                     Span::styled(
                         format!("  {:>3} open · {} today", c.open, c.today),
@@ -78,6 +84,11 @@ impl Pane for Areas {
             Action::Down => self.cursor = (self.cursor + 1).min(last),
             Action::Up => self.cursor = self.cursor.saturating_sub(1),
             Action::HideForge => return self.name_at(state).map(Command::ToggleArea),
+            Action::Select => {
+                let name = self.name_at(state)?;
+                let on = state.area_filter.as_deref() == Some(name.as_str());
+                return Some(Command::FilterArea((!on).then_some(name)));
+            }
             _ => return None,
         }
         Some(Command::Redraw)
@@ -86,6 +97,7 @@ impl Pane for Areas {
     fn hints(&self) -> &'static [Hint] {
         &[
             (&[Action::Down, Action::Up], "move"),
+            (&[Action::Select], "narrow items"),
             (&[Action::HideForge], "hide/show area"),
         ]
     }

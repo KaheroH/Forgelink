@@ -8,6 +8,7 @@ mod areas;
 mod backlog;
 mod day;
 mod detail;
+mod done;
 pub(crate) use detail::{chunk_lines, link_lines};
 mod epics;
 mod forges;
@@ -106,6 +107,11 @@ pub const REGISTRY: &[PaneKind] = &[
         name: "areas",
         about: "Open and today counts per area (coding, reading, …); Space hides an area",
         make: || Box::new(areas::Areas::default()),
+    },
+    PaneKind {
+        name: "done",
+        about: "What was finished each day, newest first, with per-area counts",
+        make: || Box::new(done::Done::default()),
     },
 ];
 

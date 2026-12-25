@@ -102,7 +102,7 @@ token_cmd = "pass show github.com/token"
 # `row` lays children out left to right, `column` top to bottom; `weight` is the relative size.
 # `size = N` fixes a child at N rows (in a column) or columns (in a row), borders included,
 # and the weighted children share what is left.
-# Panes: week, day, agenda, backlog, items, detail, epics, log, forges, areas.
+# Panes: week, day, agenda, backlog, items, detail, epics, log, forges, areas, done.
 # Leave views out entirely to get the defaults below.
 [[view]]
 name = "Plan"

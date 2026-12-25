@@ -111,6 +111,8 @@ pub struct AppState {
     pub filter: String,
     /// URL of the epic the items list is narrowed to.
     pub epic_filter: Option<String>,
+    /// The area the items list is narrowed to, from Enter in the areas pane.
+    pub area_filter: Option<String>,
     /// Show items that are waiting or reviewed.
     pub show_deferred: bool,
     /// Show chunks in the items list as rows of their own, rather than folded into their issue.
@@ -190,7 +192,7 @@ impl AppState {
     }
 
     /// Rows from forges and areas that aren't hidden, ignoring every other filter.
-    fn shown_rows(&self) -> impl Iterator<Item = &Row> {
+    pub fn shown_rows(&self) -> impl Iterator<Item = &Row> {
         self.rows
             .iter()
             .filter(|r| !self.forge_hidden(&r.item.forge))
@@ -210,6 +212,11 @@ impl AppState {
             .filter(|r| !r.item.is_done())
             .filter(|r| !folded.contains(r.item.key()))
             .filter(|r| self.epic_filter.is_none() || r.item.epic == self.epic_filter)
+            .filter(|r| {
+                self.area_filter
+                    .as_deref()
+                    .is_none_or(|area| r.item.area() == area)
+            })
             .filter(|r| self.show_deferred || self.deferred(&r.item, today).is_none())
             .filter(|r| r.matches(&needle))
             .collect()
@@ -302,6 +309,15 @@ impl AppState {
 
     pub fn set_epic_filter(&mut self, epic: Option<String>) {
         self.epic_filter = epic;
+        self.fix_selection();
+    }
+
+    pub fn set_area_filter(&mut self, area: Option<String>) {
+        info!(
+            area = area.as_deref(),
+            "narrowed items to an area, or stopped narrowing"
+        );
+        self.area_filter = area;
         self.fix_selection();
     }
 
@@ -580,6 +596,7 @@ impl App {
             selected: None,
             filter: String::new(),
             epic_filter: None,
+            area_filter: None,
             show_deferred: false,
             show_chunks: false,
             saved: store.load(today()),

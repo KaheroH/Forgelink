@@ -24,7 +24,9 @@ impl Pane for Items {
     fn title(&self, state: &AppState) -> String {
         let shown = state.visible().len();
         let mut title = match state.filter.as_str() {
-            "" if state.epic_filter.is_none() => format!("Items ({shown})"),
+            "" if state.epic_filter.is_none() && state.area_filter.is_none() => {
+                format!("Items ({shown})")
+            }
             "" => format!("Items ({shown}/{})", state.rows.len()),
             f => format!("Items ({shown}/{}) /{f}", state.rows.len()),
         };
@@ -33,6 +35,9 @@ impl Pane for Items {
                 .epic_by_url(url)
                 .map_or(url.as_str(), |e| &e.reference);
             title.push_str(&format!(" in {epic}"));
+        }
+        if let Some(area) = &state.area_filter {
+            title.push_str(&format!(" in {area}"));
         }
         let key = state.keys.label(Action::ToggleChunks);
         match state.folded_chunks() {

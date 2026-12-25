@@ -72,6 +72,8 @@ pub enum Command {
     Filter,
     /// Narrow the items list to one epic, or stop narrowing.
     FilterEpic(Option<String>),
+    /// Narrow the items list to one area, or stop narrowing.
+    FilterArea(Option<String>),
     ClearFilters,
     ToggleDeferred,
     ToggleChunks,
@@ -606,6 +608,7 @@ impl Ui {
                 self.modal = Some(Modal::input(InputPurpose::Filter, app.state.filter.clone()))
             }
             Command::FilterEpic(epic) => app.state.set_epic_filter(epic),
+            Command::FilterArea(area) => app.state.set_area_filter(area),
             Command::ToggleDeferred => app.state.toggle_deferred(),
             Command::ToggleChunks => app.state.toggle_chunks(),
             Command::ToggleForge(name) => app.toggle_forge(name),
@@ -613,6 +616,7 @@ impl Ui {
             Command::ClearFilters => {
                 app.state.set_filter(String::new());
                 app.state.set_epic_filter(None);
+                app.state.set_area_filter(None);
             }
             Command::Help => self.modal = Some(Modal::Help),
             Command::ShowParent => match app.state.selected_row() {
