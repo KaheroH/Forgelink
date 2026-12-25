@@ -23,6 +23,8 @@ tag = "forgelink"
 #   "auto"   – use the on-modify.timewarrior hook if it is installed, otherwise "direct"
 #   "hook"   – `task start` only; the hook starts Timewarrior
 #   "direct" – `task start` and `timew start` separately
+#   "off"    – no time tracking: timew is never run, s/S are unbound, and the footer and
+#              detail pane leave time out
 time = "auto"
 
 [ui]
@@ -366,6 +368,8 @@ pub enum TimeMode {
     Auto,
     Hook,
     Direct,
+    /// No time tracking: `timew` is never run and the tracking keys are unbound.
+    Off,
 }
 
 #[derive(Debug, Clone, Deserialize)]

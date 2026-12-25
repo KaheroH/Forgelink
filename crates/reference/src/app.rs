@@ -23,7 +23,7 @@ use tracing::{Instrument, Span, debug, info, info_span, warn};
 
 use crate::config::{Config, PlanConfig, TimeMode};
 use crate::forge::{self, Forge, ForgeAction};
-use crate::keys::Keymap;
+use crate::keys::{Action, Keymap};
 use crate::model::{Comment, Epic, WorkItem, merge_duplicates};
 use crate::next_steps::{self, NextStep};
 use crate::plan;
@@ -576,20 +576,29 @@ impl App {
                 }
             }
         });
-        let watcher = {
+        let tracking_off = tracker.mode() == TimeMode::Off;
+        let watcher = if tracking_off {
+            info!("not watching timew's data because [taskwarrior] time is off");
+            None
+        } else {
             let tx = tx.clone();
-            tracker::timewarrior::watch(move || {
+            let watcher = tracker::timewarrior::watch(move || {
                 // The receiver only goes away on quit.
                 let _ = tx.send((Span::none(), Msg::TimewChanged));
-            })
-        };
-        let watcher = match watcher {
-            Ok(w) => Some(w),
-            Err(e) => {
-                warn!(error = %format!("{e:#}"), "polling tracking every 60 s because timew's data can't be watched");
-                None
+            });
+            match watcher {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    warn!(error = %format!("{e:#}"), "polling tracking every 60 s because timew's data can't be watched");
+                    None
+                }
             }
         };
+        let mut keys = Keymap::new(&cfg.keys)?;
+        if tracking_off {
+            info!("unbound the tracking keys because [taskwarrior] time is off");
+            keys.unbind(&[Action::Track, Action::StopTracking]);
+        }
         let state = AppState {
             forges: forges.iter().map(|f| ForgeState::new(f.name())).collect(),
             rows: vec![],
@@ -613,7 +622,7 @@ impl App {
             comments: HashMap::new(),
             message: None,
             plan: cfg.plan.clone(),
-            keys: Keymap::new(&cfg.keys)?,
+            keys,
             grabbed: vec![],
             plan_day: Local::now().date_naive(),
         };
@@ -1000,7 +1009,9 @@ impl App {
                 app.refresh_tracking();
                 app.load_day();
             });
-        } else if self.last_status.elapsed() >= STATUS_EVERY {
+        } else if self.last_status.elapsed() >= STATUS_EVERY
+            && self.state.time_mode != TimeMode::Off
+        {
             self.background("tracking poll", Self::refresh_tracking);
         }
         if self

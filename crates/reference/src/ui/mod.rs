@@ -32,7 +32,7 @@ use ratatui::{
 use tracing::{debug, error, info_span};
 
 use crate::app::{App, AppState, DayMove};
-use crate::config::{Background, ViewSpec};
+use crate::config::{Background, TimeMode, ViewSpec};
 use crate::forge::ForgeAction;
 use crate::keys::Action;
 use crate::plan::editor as plan_editor;
@@ -841,14 +841,17 @@ impl Ui {
     }
 
     fn draw_footer(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {
-        let mut spans = match &state.tracking.running {
-            Some(i) => vec![Span::styled(
+        let mut spans = match (&state.tracking.running, state.time_mode) {
+            (_, TimeMode::Off) => vec![Span::raw(" ")],
+            (Some(i), _) => vec![Span::styled(
                 format!(" ⏱ {} {} ", i.title(), hm(i.duration())),
                 theme::tracking(),
             )],
-            None => vec![Span::styled(" not tracking ", theme::dim())],
+            (None, _) => vec![Span::styled(" not tracking ", theme::dim())],
         };
-        spans.push(Span::styled("│ ", theme::dim()));
+        if state.time_mode != TimeMode::Off {
+            spans.push(Span::styled("│ ", theme::dim()));
+        }
         if let Some(n) = self.count {
             spans.push(Span::styled(format!("{n}…  "), theme::key()));
         }

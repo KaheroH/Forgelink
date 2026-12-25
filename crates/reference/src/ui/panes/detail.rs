@@ -9,6 +9,7 @@ use ratatui::{
 
 use super::{Pane, ago, hm, scroll_key};
 use crate::app::{AppState, Deferred, Row};
+use crate::config::TimeMode;
 use crate::keys::Action;
 use crate::model::{Comment, MergeState, PipelineState, Role, WorkItem};
 use crate::plan::editor::{chunk_text, format_estimate};
@@ -357,22 +358,24 @@ impl Pane for Detail {
         }
 
         lines.push(Line::default());
-        let mut time = vec![
-            Span::styled(format!("{:<10}", "time"), theme::dim()),
-            Span::raw(format!("{} today", hm(state.tracking.today_for(item)))),
-        ];
-        if let Some(running) = state
-            .tracking
-            .running
-            .as_ref()
-            .filter(|_| state.is_tracking(item))
-        {
-            time.push(Span::styled(
-                format!("  ⏱ running {}", hm(running.duration())),
-                theme::tracking(),
-            ));
+        if state.time_mode != TimeMode::Off {
+            let mut time = vec![
+                Span::styled(format!("{:<10}", "time"), theme::dim()),
+                Span::raw(format!("{} today", hm(state.tracking.today_for(item)))),
+            ];
+            if let Some(running) = state
+                .tracking
+                .running
+                .as_ref()
+                .filter(|_| state.is_tracking(item))
+            {
+                time.push(Span::styled(
+                    format!("  ⏱ running {}", hm(running.duration())),
+                    theme::tracking(),
+                ));
+            }
+            lines.push(Line::from(time));
         }
-        lines.push(Line::from(time));
         if let Some(Deferred::Reviewed(until)) = state.deferred(item, Local::now().date_naive()) {
             lines.push(field(
                 "reviewed",

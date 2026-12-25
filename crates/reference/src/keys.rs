@@ -314,6 +314,17 @@ impl Keymap {
         Ok(Keymap { by_key, by_action })
     }
 
+    /// Drop every key bound to `actions`, so they do nothing and their hints and help lines go.
+    pub fn unbind(&mut self, actions: &[Action]) {
+        for action in actions {
+            if let Some(keys) = self.by_action.remove(action) {
+                for key in keys {
+                    self.by_key.remove(&key);
+                }
+            }
+        }
+    }
+
     /// What a key press means, if anything. The navigation keys that aren't in the map come
     /// last, so the map can take them over.
     pub fn action(&self, event: &KeyEvent) -> Option<Action> {
@@ -371,6 +382,16 @@ mod tests {
 
     fn key(c: char) -> KeyEvent {
         press(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn unbinding_drops_the_keys_and_their_labels() {
+        let mut keys = Keymap::default();
+        assert_eq!(keys.action(&key('s')), Some(Action::Track));
+        keys.unbind(&[Action::Track, Action::StopTracking]);
+        assert_eq!(keys.action(&key('s')), None);
+        assert_eq!(keys.action(&press(KeyCode::Char('S'), KeyModifiers::SHIFT)), None);
+        assert_eq!(keys.label(Action::Track), "");
     }
 
     #[test]

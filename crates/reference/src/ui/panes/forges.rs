@@ -79,6 +79,7 @@ impl Pane for Forges {
             TimeMode::Hook => "Taskwarrior hook",
             TimeMode::Direct => "task + timew directly",
             TimeMode::Auto => "auto",
+            TimeMode::Off => "off",
         };
         lines.push(Line::default());
         lines.push(Line::from(vec![
