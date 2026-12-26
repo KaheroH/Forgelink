@@ -30,6 +30,15 @@ pub struct Event<'a> {
     pub amount: u32,
     /// Minutes watched: a film's runtime, or episodes × the series' episode length.
     pub minutes: u32,
+    /// Minutes read: the time given at `d`, else the pages at the type's reading speed.
+    pub read: f64,
+}
+
+/// Minutes `pages` of `entry` took: `given`, else an estimate at the type's speed.
+fn read_minutes(state: &AppState, entry: &Row, pages: u32, given: Option<u32>) -> f64 {
+    given.map(f64::from).unwrap_or_else(|| {
+        crate::app::unit_minutes(state, &entry.item, Split::Pages).map_or(0.0, |each| each * f64::from(pages))
+    })
 }
 
 fn number(row: &Row, key: &str) -> Option<u32> {
@@ -62,7 +71,11 @@ pub fn events(state: &AppState) -> Vec<Event<'_>> {
             Some(Split::Episodes) => number(parent, "runtime").unwrap_or(0) * amount,
             _ => 0,
         };
-        out.push(Event { row, day, ty, chunk: true, split, amount, minutes });
+        let read = match split {
+            Some(Split::Pages) => read_minutes(state, parent, amount, row.item.planning.tend.minutes),
+            _ => 0.0,
+        };
+        out.push(Event { row, day, ty, chunk: true, split, amount, minutes, read });
     }
     for row in &state.rows {
         let Some(day) = row.item.planning.completed else { continue };
@@ -80,7 +93,11 @@ pub fn events(state: &AppState) -> Vec<Event<'_>> {
             None if area == "watching" => number(row, "runtime").unwrap_or(0),
             _ => 0,
         };
-        out.push(Event { row, day, ty, chunk: false, split, amount, minutes });
+        let read = match split {
+            Some(Split::Pages) if amount > 0 => read_minutes(state, row, amount, None),
+            _ => 0.0,
+        };
+        out.push(Event { row, day, ty, chunk: false, split, amount, minutes, read });
     }
     out.sort_by(|a, b| b.day.cmp(&a.day).then_with(|| a.row.item.title.cmp(&b.row.item.title)));
     out

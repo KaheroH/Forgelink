@@ -84,9 +84,11 @@ pub enum Command {
     Visual,
     /// Feelings chosen for a chunk or entry about to be finished.
     FeelingsPicked(String, crate::app::Finishing, Vec<String>),
-    /// The note for the chunk whose feelings are waiting in `pending_feelings` (empty: none).
+    /// Where an open session stopped (`230`, `230 45m`), for the one waiting in `pending`.
+    Reached(String),
+    /// The note for the chunk or session waiting in `pending` (empty: none).
     ChunkNote(String),
-    /// Split the selected media entry into chunks of this many pages or episodes.
+    /// Split the selected media entry: chunk size, then optional weekdays (`100 mon wed fri`).
     SplitBy(String),
     /// Hide or show one forge's items, by its config name.
     ToggleForge(String),
@@ -342,13 +344,15 @@ impl Ui {
         if let Some(item) = app.state.selected_row().map(|r| r.item.clone())
             && let Some(finishing) = crate::app::finishing(&app.state, &item)
         {
+            let key = item.key().to_string();
+            if let crate::app::Finishing::Session { .. } = finishing {
+                tracing::info!(task = %item.reference, "media: an open session, so asking where it stopped first");
+                app.state.pending = Some(crate::app::Pending { key, finishing, reached: None, minutes: None, feelings: vec![] });
+                self.modal = Some(Modal::input(InputPurpose::Reached, String::new()));
+                return Ok(());
+            }
             tracing::info!(task = %item.reference, ?finishing, "media: asking for feelings before finishing it");
-            self.modal = Some(Modal::Feelings {
-                key: item.key().to_string(),
-                finishing,
-                chosen: vec![false; app.state.feelings.len()],
-                index: 0,
-            });
+            self.modal = Some(Modal::feelings(&app.state, key, finishing));
             return Ok(());
         }
         let attempt = app
@@ -817,18 +821,58 @@ impl Ui {
                     }
                 }
             },
+            Command::Reached(text) => {
+                let Some(key) = app.state.pending.as_ref().map(|p| p.key.clone()) else {
+                    return Ok(());
+                };
+                match crate::app::session_reached(&app.state, &key, &text) {
+                    Ok((reached, minutes)) => {
+                        let pending = app.state.pending.as_mut().expect("checked above");
+                        pending.reached = Some(reached);
+                        pending.minutes = minutes;
+                        let finishing = pending.finishing.clone();
+                        self.modal = Some(Modal::feelings(&app.state, key, finishing));
+                    }
+                    Err(why) => {
+                        tracing::info!(%key, input = %text, %why, "stop point refused, so the prompt stays open with what was typed");
+                        app.state.notify(why, true);
+                        self.modal = Some(Modal::input(InputPurpose::Reached, text));
+                    }
+                }
+            }
             Command::FeelingsPicked(key, finishing, feelings) => match finishing {
                 crate::app::Finishing::Chunk { .. } => {
-                    app.state.pending_feelings = Some((key, feelings));
+                    app.state.pending = Some(crate::app::Pending { key, finishing, reached: None, minutes: None, feelings });
                     self.modal = Some(Modal::input(InputPurpose::ChunkNote, String::new()));
+                }
+                crate::app::Finishing::Session { .. } => {
+                    if let Some(p) = app.state.pending.as_mut().filter(|p| p.key == key) {
+                        p.feelings = feelings;
+                        self.modal = Some(Modal::input(InputPurpose::ChunkNote, String::new()));
+                    }
                 }
                 crate::app::Finishing::Entry => self.review_note(app, terminal, &key, feelings)?,
             },
-            Command::ChunkNote(text) => {
-                if let Some((key, feelings)) = app.state.pending_feelings.take() {
-                    app.finish_chunk(&key, feelings, (!text.is_empty()).then_some(text));
+            Command::ChunkNote(text) => match app.state.pending.take() {
+                Some(crate::app::Pending { key, finishing: crate::app::Finishing::Chunk { .. }, feelings, .. }) => {
+                    let (minutes, note) = crate::app::split_note(&text);
+                    app.finish_chunk(&key, feelings, minutes, note);
                 }
-            }
+                Some(crate::app::Pending {
+                    key,
+                    finishing: crate::app::Finishing::Session { parent },
+                    reached: Some(reached),
+                    minutes,
+                    feelings,
+                }) => {
+                    let note = Some(text.trim().to_string()).filter(|t| !t.is_empty());
+                    if app.finish_session(&key, reached, minutes, feelings, note) {
+                        tracing::info!(entry = %parent, "the session reached the end, so the entry's own finish follows");
+                        self.modal = Some(Modal::feelings(&app.state, parent, crate::app::Finishing::Entry));
+                    }
+                }
+                other => tracing::warn!(?other, "a note arrived with no chunk or session waiting for it: ignored"),
+            },
             Command::SplitBy(size) => {
                 if let Some(key) = selected_key(app) {
                     app.split_entry(&key, &size)

@@ -9,7 +9,10 @@
 
 mod lists;
 mod media;
-pub use media::{Finishing, finishing, split_of, split_prompt};
+pub use media::{
+    Finishing, Pending, finishing, fmt_minutes, reached_prompt, session_reached, split_note, split_of, split_prompt, time_left,
+    unit_minutes,
+};
 mod planning;
 mod words;
 
@@ -145,10 +148,10 @@ pub struct AppState {
     /// Where `V` started a range: the key selected then. `x` grabs every row from there to the
     /// selection, in the focused pane's order.
     pub visual: Option<String>,
-    /// `[media] feelings`: what `d` offers on a finished chunk or entry.
-    pub feelings: Vec<String>,
-    /// Feelings picked for a chunk, waiting for its note: `(chunk key, feelings)`.
-    pub pending_feelings: Option<(String, Vec<String>)>,
+    /// `[media]`: the feelings `d` offers, and reading speed for time estimates.
+    pub media: crate::config::MediaConfig,
+    /// A chunk or session `d` is part-way through finishing, between its prompts.
+    pub pending: Option<media::Pending>,
     /// The day the plan panes show.
     pub plan_day: NaiveDate,
     /// tend's apps and task types, from `~/.config/tend/registry.toml`.
@@ -654,8 +657,8 @@ impl App {
             keys,
             grabbed: vec![],
             visual: None,
-            feelings: cfg.media.feelings.clone(),
-            pending_feelings: None,
+            media: cfg.media.clone(),
+            pending: None,
             plan_day: Local::now().date_naive(),
             registry,
             registry_error,

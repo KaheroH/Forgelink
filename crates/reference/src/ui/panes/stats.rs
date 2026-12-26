@@ -31,6 +31,7 @@ pub struct Month {
     pub pages: u32,
     pub episodes: u32,
     pub minutes: u32,
+    pub read: f64,
     pub feelings: BTreeMap<String, usize>,
 }
 
@@ -47,6 +48,7 @@ pub fn months(events: &[Event]) -> BTreeMap<std::cmp::Reverse<NaiveDate>, Month>
             None => {}
         }
         m.minutes += e.minutes;
+        m.read += e.read;
         for f in &e.row.item.planning.tend.feelings {
             *m.feelings.entry(f.clone()).or_default() += 1;
         }
@@ -66,6 +68,11 @@ fn top_feelings(m: &Month) -> String {
     v.iter().take(3).map(|(f, n)| format!("{f} {n}")).collect::<Vec<_>>().join(" · ")
 }
 
+/// Hours with one decimal, `–` for none.
+fn hours(minutes: f64) -> String {
+    if minutes < 0.5 { "–".into() } else { format!("{:.1}", minutes / 60.0) }
+}
+
 fn count(n: u32) -> String {
     if n == 0 { "–".into() } else { n.to_string() }
 }
@@ -75,8 +82,9 @@ impl Pane for Stats {
         let events = events(state);
         let ms = months(&events);
         let minutes: u32 = ms.values().map(|m| m.minutes).sum();
+        let read: f64 = ms.values().map(|m| m.read).sum();
         let months = if ms.len() == 1 { "1 month".to_string() } else { format!("{} months", ms.len()) };
-        format!("Stats · {months} · {:.1} h watched in all", f64::from(minutes) / 60.0)
+        format!("Stats · {months} · {:.1} h watched · {:.1} h read", f64::from(minutes) / 60.0, read / 60.0)
     }
 
     fn render(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {
@@ -96,20 +104,22 @@ impl Pane for Stats {
                 Cell::from(finished(m)),
                 Cell::from(count(m.pages)),
                 Cell::from(count(m.episodes)),
-                Cell::from(if m.minutes == 0 { "–".into() } else { format!("{:.1}", f64::from(m.minutes) / 60.0) }),
+                Cell::from(hours(f64::from(m.minutes))),
+                Cell::from(hours(m.read)),
                 Cell::from(Span::styled(top_feelings(m), theme::warn())),
             ]);
             if Some(*month) == selected_month && i == at { row.style(theme::range()) } else { row }
         });
-        let header = TableRow::new(["month", "finished", "pages", "episodes", "hours", "felt most"])
+        let header = TableRow::new(["month", "finished", "pages", "eps", "watch h", "read h", "felt most"])
             .style(theme::dim().add_modifier(Modifier::BOLD));
         let widths = [
             Constraint::Length(8),
             Constraint::Fill(2),
+            Constraint::Length(5),
+            Constraint::Length(4),
+            Constraint::Length(7),
             Constraint::Length(6),
-            Constraint::Length(8),
-            Constraint::Length(6),
-            Constraint::Fill(3),
+            Constraint::Fill(2),
         ];
         if ms.is_empty() {
             frame.render_widget(ratatui::text::Line::styled("Nothing finished yet.", theme::dim()), area);

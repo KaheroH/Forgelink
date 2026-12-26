@@ -41,6 +41,12 @@ pub struct Uda {
     pub tend_from: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tend_to: Option<f64>,
+    /// On an open session: the weekdays it rolls on (`sat,sun`), or `daily`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tend_days: Option<String>,
+    /// On a finished session or chunk: the minutes it took, when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tend_minutes: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,6 +64,10 @@ pub struct Info {
     pub file: String,
     /// A chunk's span: pages or episodes `from..=to` of its parent.
     pub span: Option<(u32, u32)>,
+    /// An open session's weekdays (`sat,sun`, or `daily`): it has no span until it's finished.
+    pub days: Option<String>,
+    /// Minutes a finished session or chunk took, when given at `d`.
+    pub minutes: Option<u32>,
     pub overview: String,
     pub feelings: Vec<String>,
 }
@@ -76,6 +86,8 @@ impl Info {
                 (Some(f), Some(t)) => Some((f, t)),
                 _ => None,
             },
+            days: some(&u.tend_days),
+            minutes: whole(u.tend_minutes),
             overview: u.overview.clone().unwrap_or_default(),
             feelings: split_feelings(u.feelings.as_deref().unwrap_or_default()),
         }

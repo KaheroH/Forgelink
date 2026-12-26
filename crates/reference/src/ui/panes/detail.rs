@@ -121,8 +121,17 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
         let span = unit.map_or_else(|| format!("{from}–{to}"), |u| u.span(from, to));
         lines.push(field("covers", span));
     }
+    if let Some(days) = tend.days.as_deref().filter(|_| tend.span.is_none()) {
+        lines.push(field("session", format!("open, rolls {}", days.replace(',', ", "))));
+    }
+    if let Some(minutes) = tend.minutes {
+        lines.push(field("took", crate::app::fmt_minutes(f64::from(minutes)).trim_start_matches('~').to_string()));
+    }
     if !tend.feelings.is_empty() {
         lines.push(field("felt", Span::styled(tend.feelings.join(", "), theme::warn())));
+    }
+    if let Some((minutes, basis)) = crate::app::time_left(state, item) {
+        lines.push(field("left", format!("{} {basis}", crate::app::fmt_minutes(minutes))));
     }
     let area = item.area();
     if area != crate::area::CODING {

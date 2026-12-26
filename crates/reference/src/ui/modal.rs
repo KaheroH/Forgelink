@@ -71,11 +71,18 @@ pub enum InputPurpose {
     Split,
     /// A note on a finished chunk; empty finishes it without one.
     ChunkNote,
+    /// Where an open session stopped: `230`, or `230 45m`.
+    Reached,
 }
 
 impl Modal {
     pub fn input(purpose: InputPurpose, buffer: String) -> Modal {
         Modal::Input { purpose, buffer }
+    }
+
+    /// The feelings checklist for `key`, nothing picked yet.
+    pub fn feelings(state: &AppState, key: String, finishing: crate::app::Finishing) -> Modal {
+        Modal::Feelings { key, finishing, chosen: vec![false; state.media.feelings.len()], index: 0 }
     }
 
     /// Handle a key. Returns the modal if it stays open, and the command the key produced.
@@ -93,10 +100,11 @@ impl Modal {
                     (_, Some(Action::Down)) if len > 0 => (stay(chosen, (index + 1) % len), None),
                     (_, Some(Action::Up)) if len > 0 => (stay(chosen, (index + len - 1) % len), None),
                     (KeyCode::Enter, _) => {
-                        let picked = state.feelings.iter().zip(&chosen).filter(|(_, c)| **c).map(|(f, _)| f.clone()).collect();
+                        let picked = state.media.feelings.iter().zip(&chosen).filter(|(_, c)| **c).map(|(f, _)| f.clone()).collect();
                         (None, Some(Command::FeelingsPicked(item, finishing, picked)))
                     }
                     (KeyCode::Esc, _) | (_, Some(Action::Quit)) => {
+                        state.pending = None;
                         state.notify("Left open", false);
                         (None, None)
                     }
@@ -166,7 +174,7 @@ impl Modal {
                         if purpose == InputPurpose::Filter {
                             state.set_filter(String::new());
                         }
-                        if purpose == InputPurpose::ChunkNote && state.pending_feelings.take().is_some() {
+                        if matches!(purpose, InputPurpose::ChunkNote | InputPurpose::Reached) && state.pending.take().is_some() {
                             state.notify("Left open", false);
                         }
                         return (None, None);
@@ -215,13 +223,21 @@ impl Modal {
                         .and_then(Result::ok)
                         .unwrap_or_else(|| " Split into chunks of how many? ".into()),
                     InputPurpose::ChunkNote => {
-                        let title = state
-                            .pending_feelings
-                            .as_ref()
-                            .and_then(|(k, _)| state.rows.iter().find(|r| r.item.key() == k))
+                        let pending = state.pending.as_ref();
+                        let title = pending
+                            .and_then(|p| state.rows.iter().find(|r| r.item.key() == p.key))
                             .map_or("it", |r| r.item.title.as_str());
-                        format!(" A note on {title}? Enter saves (empty skips), Esc keeps it open ")
+                        // A session's time was asked with where it stopped; a chunk's comes here.
+                        let time = match pending.map(|p| &p.finishing) {
+                            Some(crate::app::Finishing::Chunk { .. }) => " Start with the time (`45m …`) to log it.",
+                            _ => "",
+                        };
+                        format!(" A note on {title}?{time} Enter saves (empty skips), Esc keeps it open ")
                     }
+                    InputPurpose::Reached => state
+                        .pending
+                        .as_ref()
+                        .map_or_else(|| " Where did you stop? ".into(), |p| crate::app::reached_prompt(state, &p.key)),
                     InputPurpose::Estimate => {
                         let default = format_estimate(state.plan.default_estimate());
                         let now = state
@@ -262,6 +278,7 @@ impl Modal {
                 let title = state.rows.iter().find(|r| r.item.key() == key).map_or("it", |r| r.item.title.as_str());
 
                 let mut lines: Vec<Line> = state
+                    .media
                     .feelings
                     .iter()
                     .zip(chosen)
@@ -388,6 +405,7 @@ fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
         InputPurpose::Schedule => return Some(Command::ScheduleTo(text.to_string())),
         InputPurpose::Estimate => return Some(Command::SetEstimate(text.to_string())),
         InputPurpose::ChunkNote => return Some(Command::ChunkNote(text.to_string())),
+        InputPurpose::Reached => return Some(Command::Reached(text.to_string())),
         _ if text.is_empty() => return None,
         _ => {}
     }
@@ -397,7 +415,11 @@ fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
         InputPurpose::Link => Some(Command::SaveLink(text.to_string())),
         InputPurpose::Jot => Some(Command::JotSave(text.to_string())),
         InputPurpose::Split => Some(Command::SplitBy(text.to_string())),
-        InputPurpose::Filter | InputPurpose::Schedule | InputPurpose::Estimate | InputPurpose::ChunkNote => None,
+        InputPurpose::Filter
+        | InputPurpose::Schedule
+        | InputPurpose::Estimate
+        | InputPurpose::ChunkNote
+        | InputPurpose::Reached => None,
     }
 }
 

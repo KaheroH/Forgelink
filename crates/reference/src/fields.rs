@@ -48,6 +48,7 @@ const READING: &[Key] = &[
     text("author", "author"),
     count("pages_total", "pages"),
     count("page", "page"),
+    count("words_total", "words"),
     count("released", "released"),
     text("venue", "venue"),
     text("doi", "doi"),
@@ -117,6 +118,8 @@ pub struct Uda {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words_target: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words_total: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub venue: Option<String>,
@@ -160,6 +163,7 @@ impl Uda {
             "note" => self.note.clone(),
             "words" => number(&self.words),
             "words_target" => number(&self.words_target),
+            "words_total" => number(&self.words_total),
             "released" => number(&self.released),
             "venue" => self.venue.clone(),
             "doi" => self.doi.clone(),
@@ -208,6 +212,8 @@ pub enum AreaData {
         author: Option<String>,
         page: Option<u32>,
         pages_total: Option<u32>,
+        /// Words in the whole text, for reading time: a paper's PDF count, or set by hand.
+        words_total: Option<u32>,
         year: Option<u32>,
         venue: Option<String>,
         doi: Option<String>,
@@ -277,6 +283,7 @@ impl AreaData {
                 author: s("author"),
                 page: n("page"),
                 pages_total: n("pages_total"),
+                words_total: n("words_total"),
                 year: n("released"),
                 venue: s("venue"),
                 doi: s("doi"),
@@ -323,6 +330,7 @@ impl AreaData {
             (AreaData::Reading { page, .. }, "page") => n(page),
             (AreaData::Reading { pages_total, .. }, "pages_total") => n(pages_total),
             (AreaData::Reading { year, .. }, "released") => n(year),
+            (AreaData::Reading { words_total, .. }, "words_total") => n(words_total),
             (AreaData::Reading { venue, .. }, "venue") => venue.clone(),
             (AreaData::Reading { doi, .. }, "doi") => doi.clone(),
             (AreaData::Watching { year, .. }, "released") => n(year),
@@ -568,6 +576,7 @@ mod tests {
 
     fn reading(page: Option<u32>, total: Option<u32>) -> AreaData {
         AreaData::Reading {
+            words_total: None,
             author: None,
             page,
             pages_total: total,
@@ -637,6 +646,7 @@ mod tests {
         assert_eq!(
             data,
             AreaData::Reading {
+                words_total: None,
                 author: Some("Frank Herbert".into()),
                 page: None,
                 pages_total: Some(412),
@@ -658,6 +668,7 @@ mod tests {
     #[test]
     fn the_editor_round_trips_and_returns_only_changes() {
         let current = AreaData::Reading {
+            words_total: None,
             author: Some("Frank Herbert".into()),
             page: Some(12),
             pages_total: Some(412),
@@ -679,6 +690,7 @@ mod tests {
         assert_eq!(
             apply("reading", &current, &changes),
             AreaData::Reading {
+                words_total: None,
                 author: None,
                 page: Some(142),
                 pages_total: Some(412),

@@ -574,9 +574,9 @@ impl Taskwarrior {
         Ok(task.uuid)
     }
 
-    /// A chunk of a media entry covering `from..=to` (pages or episodes), in one import, so
-    /// undo sees one created task.
-    pub async fn create_span(&self, new: &NewTask, from: u32, to: u32) -> Result<Uuid> {
+    /// A chunk of a media entry covering `span` (pages or episodes), or an open session rolling
+    /// on `days`, in one import, so undo sees one created task.
+    pub async fn create_media(&self, new: &NewTask, span: Option<(u32, u32)>, days: Option<String>) -> Result<Uuid> {
         let task = Task {
             uuid: Uuid::new_v4(),
             description: new.description.clone(),
@@ -588,8 +588,9 @@ impl Taskwarrior {
             planorder: new.order,
             forgeparent: new.parent.clone(),
             tend: crate::tendlink::Uda {
-                tend_from: Some(from.into()),
-                tend_to: Some(to.into()),
+                tend_from: span.map(|s| s.0.into()),
+                tend_to: span.map(|s| s.1.into()),
+                tend_days: days,
                 ..Default::default()
             },
             ..Task::default()

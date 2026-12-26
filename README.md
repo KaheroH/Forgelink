@@ -142,7 +142,7 @@ Tasks outside coding live in Taskwarrior under `life.<area>.<slug>` projects: `l
 
 Some areas carry fields of their own, stored as UDAs and edited with `f` in `$EDITOR`, one `key: value` per line (an empty value clears it):
 
-- reading: `author`, `pages_total`, `page`, `released`, `venue`, `doi`, shown as `p. 142/412`
+- reading: `author`, `pages_total`, `page`, `words_total`, `released`, `venue`, `doi`, shown as `p. 142/412`
 - watching: `released`, `runtime` (minutes), `director`, `genres`, `episodes_total`, `episode`, shown as `ep. 6/19`, or `1995 · 170 min` for a film
 - listening: `artist`, `released`, `tracks`, `genres`, shown as `Radiohead · 2007`
 - painting: `medium`, `size`, `reference`, shown as `oil · 40×50`
@@ -191,20 +191,26 @@ Items on the `inbox` or `list` stage stay off the plan until they're promoted or
 
 ### Tracking what you watch, hear and read
 
-`b` on a book, paper or series (a type with `split` in the registry) asks how many pages or episodes per chunk, then replaces its open chunks with ones covering what's left, one a day from today: `Dune: pp. 143–292` today, `pp. 293–442` tomorrow, and so on. What's left starts after `page` or `episode` and ends at `pages_total` or `episodes_total`, so the total has to be set first (the action usually does, or `f`).
+`b` on a book, paper or series (a type with `split` in the registry) asks how many pages or episodes per chunk, then replaces its open chunks with ones covering what's left, one a day from today: `Dune: pp. 143–292` today, `pp. 293–442` tomorrow, and so on. Day names after the size put the chunks only on those weekdays, week after week, starting with each day's next date (today counts): on a Friday, `5 sat sun` puts episodes 7–11 on Sat 26, 12–16 on Sun 27 and 17–19 on Sat 2 Jan. Days are English names or any prefix of three letters or more (`mon`, `thurs`, `Saturday`).
 
-`d` on a chunk asks how it made you feel (any of `[media] feelings`, Space to pick, Enter with none is fine), then for a one-line note. The feelings go in the chunk's `feelings` UDA, the note is an annotation, and the entry's `page` or `episode` moves up to the chunk's last, never down. `d` on the entry itself (a film, an album, a finished book) asks for feelings, then a review in `$EDITOR`: empty finishes it without one, and exiting with an error (`:cq`) keeps it open. Esc at either prompt keeps it open.
+Days with no size (`daily`, `sat sun`) make open sessions instead: a `Read Dune by Frank Herbert` (or `Watch Severance`) on the next matching day, with no amount set. `d` on one asks where you stopped, and optionally how long it took (`350`, `350 40m`, `1h30m`), then feelings and a note. The session is renamed to what it covered (`Dune by Frank Herbert: pp. 293–350`), the entry's page moves to 350, and the next session goes on the next matching day after the session's own day or today, whichever is later. Reaching the last page or episode makes no next session, and the entry's own finish follows: feelings for the whole thing, then the review. Finishing an entry deletes its unfinished chunks and sessions. What's left starts after `page` or `episode` and ends at `pages_total` or `episodes_total`, so the total has to be set first (the action usually does, or `f`).
+
+`d` on a chunk asks how it made you feel (any of `[media] feelings`, Space to pick, Enter with none is fine), then for a one-line note, which can start with the time it took (`45m The Fremen at last`). The feelings go in the chunk's `feelings` UDA, the note is an annotation, and the entry's `page` or `episode` moves up to the chunk's last, never down. `d` on the entry itself (a film, an album, a finished book) asks for feelings, then a review in `$EDITOR`: empty finishes it without one, and exiting with an error (`:cq`) keeps it open. Esc at either prompt keeps it open.
 
 ```toml
 [media]
 feelings = ["moved", "joyful", "comforted", "inspired", "curious", "amused", "tense",
             "unsettled", "melancholy", "angry", "bored", "drained"]
+wpm = 250
+words_per_page = 275
 ```
+
+Time left shows in the Lists rows (`p. 500/604 · ~1.1 h left`) and the detail pane (`left  ~1.1 h at 440 wpm (measured, 4 sessions)`). A series' is the episodes left × its runtime, and a film's its runtime. A book's or paper's is the words left ÷ words a minute. Words a page are `words_total` ÷ `pages_total` when the entry has both, else `words_per_page`. Words a minute are `wpm` until 3 finished sessions or chunks of that type (book, paper) have a time, and then the words over the minutes of the last 10 of them. Fixed chunks get their time as their `estimate`.
 
 Two panes read what that leaves behind:
 
 - `diary`: every finished entry and chunk, newest first, by month: the day, type, title, feelings and the first line of the note.
-- `stats`: the same by month: finished entries by type, pages and episodes (a chunk counts its span; an entry finished without chunks counts its total, less what its chunks covered), hours watched (films' runtime, and episodes × the series' runtime), and the three feelings logged most. It has no cursor: the month of whatever is selected is highlighted.
+- `stats`: the same by month: finished entries by type, pages and episodes (a chunk counts its span; an entry finished without chunks counts its total, less what its chunks covered), hours watched (films' runtime, and episodes × the series' runtime), hours read (the time given at `d`, else the pages at the type's speed), and the three feelings logged most. It has no cursor: the month of whatever is selected is highlighted.
 
 A layout with both, reading from the month to the entry:
 
@@ -285,7 +291,7 @@ H / I    move a day earlier / later                 N / E  reorder down / up
 x        grab (several, any pane)                   p     drop after the cursor, or on the day
 V        start a range; x then grabs all of it      p     with nothing held, moves the selection
 @        schedule by date (empty unschedules)       ~     set the estimate
-b        break down in $EDITOR, or split a book or series by pages or episodes
+b        break down in $EDITOR, or split a book or series (`100`, `100 mon wed fri`, `sat sun`)
 D        delete a chunk (asks first)
 P        plan sub-issues on their Project start date (on an issue: all of them)
 L        link the task to docs (URL, then title)

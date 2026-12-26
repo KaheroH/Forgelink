@@ -82,6 +82,11 @@ history_days = 14
 [media]
 feelings = ["moved", "joyful", "comforted", "inspired", "curious", "amused", "tense",
             "unsettled", "melancholy", "angry", "bored", "drained"]
+# Reading time: words left ÷ wpm. A book's words are pages × words_per_page unless it has
+# words_total (a paper's is counted from its PDF). Once 3 sessions of a type have minutes
+# (`230 45m` at d), the last 10 of them give your measured speed instead.
+wpm = 250
+words_per_page = 275
 
 # Rebind any action by name: one key or a list. A binding replaces that action's keys, [] unbinds
 # it, and two actions on one key is an error at startup. The defaults suit classic Colemak.
@@ -208,12 +213,26 @@ pub struct MediaConfig {
     /// picked; they're stored comma-separated in the `feelings` UDA, and Stats counts them.
     #[serde(default = "default_feelings")]
     pub feelings: Vec<String>,
+    /// Your reading speed, until 3 timed sessions of a type (`d` … `45m`) measure it.
+    #[serde(default = "default_wpm")]
+    pub wpm: u32,
+    /// Words on a page, for a book without `words_total` (Open Library has no word counts).
+    #[serde(default = "default_words_per_page")]
+    pub words_per_page: u32,
 }
 
 impl Default for MediaConfig {
     fn default() -> Self {
-        Self { feelings: default_feelings() }
+        Self { feelings: default_feelings(), wpm: default_wpm(), words_per_page: default_words_per_page() }
     }
+}
+
+fn default_wpm() -> u32 {
+    250
+}
+
+fn default_words_per_page() -> u32 {
+    275
 }
 
 fn default_feelings() -> Vec<String> {

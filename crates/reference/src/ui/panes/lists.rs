@@ -56,9 +56,13 @@ fn held(r: &Row, state: &AppState) -> Span<'static> {
     }
 }
 
-/// `  p. 143/428`, `  ep. 3/10`, `  1995 · 170 min`: the entry's fields in short, if any.
-fn progress(r: &Row) -> String {
-    r.item.planning.fields.progress().map(|p| format!("  {p}")).unwrap_or_default()
+/// `  p. 143/428 · ~5.2 h left`, `  ep. 3/10`, `  1995 · 170 min`: the entry's fields in short,
+/// and the time it has left, if any.
+fn progress(r: &Row, state: &AppState) -> String {
+    let fields = r.item.planning.fields.progress();
+    let left = crate::app::time_left(state, &r.item).map(|(m, _)| format!("{} left", crate::app::fmt_minutes(m)));
+    let parts: Vec<String> = fields.into_iter().chain(left).collect();
+    if parts.is_empty() { String::new() } else { format!("  {}", parts.join(" · ")) }
 }
 
 pub fn state_style(s: Option<State>) -> Style {
@@ -98,14 +102,14 @@ fn listing(state: &AppState) -> Listing {
                     held(r, state),
                     Span::styled("○ ", theme::dim()),
                     Span::raw(r.item.title.clone()),
-                    Span::styled(progress(r), theme::dim()),
+                    Span::styled(progress(r, state), theme::dim()),
                 ])
             } else {
                 Line::from(vec![
                     held(r, state),
                     Span::styled("▸ ", state_style(t.state)),
                     Span::raw(r.item.title.clone()),
-                    Span::styled(progress(r), theme::dim()),
+                    Span::styled(progress(r, state), theme::dim()),
                     Span::styled(format!("  {}", t.badge()), state_style(t.state)),
                 ])
             };
