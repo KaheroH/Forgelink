@@ -20,6 +20,8 @@ use crate::plan::editor::format_estimate;
 use super::textbox::TextBox;
 
 pub enum Modal {
+    /// The list form: add, edit, or define a list type.
+    Form(Box<super::form::ListForm>),
     Input {
         purpose: InputPurpose,
         buffer: TextBox,
@@ -108,6 +110,14 @@ impl Modal {
     /// Handle a key. Returns the modal if it stays open, and the command the key produced.
     pub fn handle(self, key: KeyEvent, state: &mut AppState) -> (Option<Modal>, Option<Command>) {
         match self {
+            Modal::Form(mut f) => match f.handle(&key, state) {
+                None => (Some(Modal::Form(f)), None),
+                Some(true) => (None, Some(Command::SaveForm(f))),
+                Some(false) => {
+                    state.notify("Nothing saved", false);
+                    (None, None)
+                }
+            },
             Modal::Help => (None, None),
             Modal::Feelings { key: item, finishing, options, mut chosen, index } => {
                 let len = chosen.len();
@@ -243,6 +253,7 @@ impl Modal {
     pub fn draw(&self, frame: &mut Frame, state: &AppState) {
         let area = frame.area();
         match self {
+            Modal::Form(f) => f.draw(frame),
             Modal::Input { purpose, buffer } => {
                 let what = state
                     .selected_row()
@@ -298,8 +309,13 @@ impl Modal {
                         Some(p) if p.log.as_ref().is_some_and(|l| l.ty.is_none()) => crate::app::progress_prompt(state, &p.key),
                         p => {
                             let ty = p.and_then(|p| p.log.as_ref()).and_then(|l| l.ty.as_deref()).unwrap_or_default();
-                            let place = state.registry.types.get(ty).and_then(|t| t.split).map_or("place", tend::Split::place);
-                            format!(" {}: the {place} you stopped at and the time (`120 40m`), or empty if you finished it ", logged_title(state))
+                            match state.registry.types.get(ty).and_then(|t| t.split) {
+                                Some(tend::Split::Time) => format!(" {}: the time played (`1h30m`) if you're still playing; `20h done` or empty if you finished it ", logged_title(state)),
+                                split => {
+                                    let place = split.map_or("place", tend::Split::place);
+                                    format!(" {}: the {place} you stopped at and the time (`120 40m`), or empty if you finished it ", logged_title(state))
+                                }
+                            }
                         }
                     },
                     InputPurpose::Estimate => {

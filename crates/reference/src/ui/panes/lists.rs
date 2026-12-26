@@ -140,6 +140,8 @@ impl Pane for Lists {
     fn handle(&mut self, action: Action, state: &AppState) -> Option<Command> {
         match action {
             Action::LogAdHoc => Some(Command::LogAdHoc(self.cursor.current(&listing(state), state).map(str::to_string))),
+            Action::ListAdd => Some(Command::ListForm(None)),
+            Action::ListEdit => self.cursor.current(&listing(state), state).map(|k| Command::ListForm(Some(k.to_string()))),
             _ => self.cursor.handle(action, &listing(state), state),
         }
     }
@@ -151,6 +153,8 @@ impl Pane for Lists {
             (&[Action::BreakDown], "split"),
             (&[Action::MarkDone], "finish"),
             (&[Action::LogAdHoc], "log"),
+            (&[Action::ListAdd], "add"),
+            (&[Action::ListEdit], "edit"),
             (&[Action::Grab, Action::Drop], "grab/drop"),
             (&[Action::Visual], "range"),
         ]

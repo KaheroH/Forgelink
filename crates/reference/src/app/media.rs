@@ -47,6 +47,9 @@ pub struct Pending {
     pub reached: Option<u32>,
     pub minutes: Option<u32>,
     pub feelings: Vec<String>,
+    /// A note typed with the time, for a timed session (`1h30m Beat the second boss`), so the
+    /// note prompt is skipped.
+    pub note: Option<String>,
 }
 
 /// What `b` was asked for: fixed chunks, or open sessions rolling on the weekdays (none: daily).
@@ -95,6 +98,10 @@ pub fn parse_minutes(word: &str) -> Option<u32> {
 /// A session's `230` or `230 45m`: where you stopped, past `done` and no further than `total`,
 /// and optionally how long it took.
 pub fn parse_reached(input: &str, done: u32, total: Option<u32>, split: Split) -> Result<(u32, Option<u32>), String> {
+    if split == Split::Time {
+        let (reached, minutes, _) = parse_played(input, done)?;
+        return Ok((reached, Some(minutes)));
+    }
     let mut words = input.split_whitespace();
     let place = split.place();
     let first = words.next().ok_or_else(|| format!("Give the {place} you reached, and the time if you like: `230 45m`"))?;
@@ -115,6 +122,16 @@ pub fn parse_reached(input: &str, done: u32, total: Option<u32>, split: Split) -
         return Err(format!("{extra:?} wasn't expected: give the {place}, then the time"));
     }
     Ok((reached, minutes))
+}
+
+/// A timed session's `1h30m Beat the second boss`: the time played, which moves progress from
+/// `done` to `done + minutes` (no end: playing past the time to beat is fine), and a note.
+pub fn parse_played(input: &str, done: u32) -> Result<(u32, u32, Option<String>), String> {
+    let mut words = input.split_whitespace();
+    let first = words.next().ok_or("How long did you play? `1h30m`, then a note if you like")?;
+    let minutes = parse_minutes(first).ok_or_else(|| format!("{first:?} isn't a time: `45m`, `1h`, `1h30m`"))?;
+    let note = words.collect::<Vec<_>>().join(" ");
+    Ok((done + minutes, minutes, Some(note).filter(|n| !n.is_empty())))
 }
 
 /// A chunk's note with an optional time first: `45m The Fremen at last`.
@@ -182,6 +199,7 @@ pub fn unit_minutes(state: &AppState, entry: &WorkItem, split: Split) -> Option<
             Some(words_per_page(state, entry) / speed(state, ty).wpm)
         }
         Split::Episodes => entry.planning.fields.get("runtime").and_then(|v| v.parse::<f64>().ok()).filter(|m| *m > 0.0),
+        Split::Time => Some(1.0),
     }
 }
 
@@ -210,6 +228,12 @@ pub fn time_left(state: &AppState, entry: &WorkItem) -> Option<(f64, String)> {
             let each = runtime()?;
             Some((f64::from(left) * each, format!("{left} episodes × {each} min")))
         }
+        Some(split @ Split::Time) => {
+            let (done, total) = progress_of(entry, split);
+            let total = total?;
+            let left = total.checked_sub(done).filter(|l| *l > 0)?;
+            Some((f64::from(left), format!("of {} to beat", tend::registry::minutes(total))))
+        }
         None if entry.area() == "watching" => runtime().map(|m| (m, format!("{m} min"))),
         None => None,
     }
@@ -237,6 +261,10 @@ fn session_entry<'a>(state: &'a AppState, key: &str) -> Option<(&'a WorkItem, Sp
 /// ` Dune by Frank Herbert: you were on page 142 of 604. Where did you stop? (`230`, `230 45m`) `
 pub fn reached_prompt(state: &AppState, key: &str) -> String {
     match session_entry(state, key) {
+        Some((entry, Split::Time, done, total)) => {
+            let of = total.map(|t| format!(" of ~{}", tend::registry::minutes(t))).unwrap_or_default();
+            format!(" {}: {} played{of}. How long this time, and a note? `1h30m Beat the second boss` ", entry.title, tend::registry::minutes(done))
+        }
         Some((entry, split, done, total)) => {
             let of = total.map(|t| format!(" of {t}")).unwrap_or_default();
             let place = split.place();
@@ -246,10 +274,17 @@ pub fn reached_prompt(state: &AppState, key: &str) -> String {
     }
 }
 
-/// Read the stop-point prompt's answer against the session's entry.
-pub fn session_reached(state: &AppState, key: &str, input: &str) -> Result<(u32, Option<u32>), String> {
-    let (_, split, done, total) = session_entry(state, key).ok_or("This session's book or series isn't loaded")?;
-    parse_reached(input, done, total, split)
+/// Read the stop-point prompt's answer against the session's entry: where it got to, the time,
+/// and for a timed session the note typed after the time.
+pub fn session_reached(state: &AppState, key: &str, input: &str) -> Result<(u32, Option<u32>, Option<String>), String> {
+    let (_, split, done, total) = session_entry(state, key).ok_or("This session's entry isn't loaded")?;
+    if split == Split::Time {
+        let (reached, minutes, note) = parse_played(input, done)?;
+        // Empty rather than none, so the note prompt is still skipped: the line was the note.
+        return Ok((reached, Some(minutes), Some(note.unwrap_or_default())));
+    }
+    let (reached, minutes) = parse_reached(input, done, total, split)?;
+    Ok((reached, minutes, None))
 }
 
 /// Chunk starts and ends: `from..=total` in steps of `size`.
@@ -302,12 +337,15 @@ pub fn split_prompt(state: &AppState, item: &WorkItem) -> Option<Result<String, 
     let (done, total) = progress_of(item, split);
     let (_, total_field) = split.fields();
     Some(match total {
+        // Sessions don't need an end, so a game with no time to beat can still roll them.
+        None if split == Split::Time => Ok(format!(" {} ({} played): open sessions, `daily` or `sat sun` ", item.title, tend::registry::minutes(done))),
         None => Err(format!("{} has no {total_field} yet: set it with f", item.title)),
         Some(t) if done >= t => Err(format!("{}: all {t} {} done already", item.title, split.noun())),
         Some(t) => {
             let n = match split {
                 Split::Pages => 100,
                 Split::Episodes => 3,
+                Split::Time => 60,
             };
             Ok(format!(
                 " {} ({} left): `{n}`, `{n} sat sun`, or open sessions: `daily`, `sat sun` ",
@@ -404,7 +442,10 @@ impl App {
             return self.state.notify("Nothing selected", true);
         };
         let Some(split) = split_of(&self.state, &item) else { return };
-        let (done, Some(total)) = progress_of(&item, split) else { return };
+        let (done, Some(total)) = progress_of(&item, split) else {
+            let (_, total_field) = split.fields();
+            return self.state.notify(format!("{} has no {total_field} to split up to: give days only for open sessions, or set it with f", item.title), true);
+        };
         let chunks = spans(done + 1, total, size);
         if chunks.is_empty() {
             return self.state.notify("Nothing left to split", true);
@@ -525,7 +566,8 @@ impl App {
         let Some(split) = split_of(&self.state, &entry) else { return false };
         let (done, total) = progress_of(&entry, split);
         let from = done + 1;
-        let ended = total.is_some_and(|t| reached >= t);
+        // Playing past the time to beat is normal: a game ends when you finish it with `d`.
+        let ended = split != Split::Time && total.is_some_and(|t| reached >= t);
         let days = days_from_text(session.planning.tend.days.as_deref().unwrap_or("daily"));
         // After the session's own day when it was read ahead of it, so the next isn't on the same day.
         let after = session.planning.scheduled.map_or(Local::now().date_naive(), |d| d.max(Local::now().date_naive()));
@@ -551,6 +593,13 @@ impl App {
             i.planning.fields = crate::fields::apply(&area, &i.planning.fields, &[(field, Some(reached.to_string()))]);
         });
         let message = match (total, &next) {
+            _ if split == Split::Time => format!(
+                "{}: {} played{} – next session {}",
+                entry.title,
+                tend::registry::minutes(reached),
+                total.map(|t| format!(" of ~{}", tend::registry::minutes(t))).unwrap_or_default(),
+                next.as_ref().map_or_else(String::new, |(_, d)| d.format("%a %d").to_string())
+            ),
             (Some(t), Some((_, day))) => format!("{}: {reached}/{t} {} – next session {}", entry.title, split.noun(), day.format("%a %d")),
             (None, Some((_, day))) => format!("{}: {} {reached} – next session {}", entry.title, split.place(), day.format("%a %d")),
             (_, None) => format!("{}: the end", entry.title),
@@ -763,6 +812,16 @@ mod tests {
         assert!(parse_reached("230 soon", 142, Some(604), p).is_err());
         assert!(parse_reached("", 142, Some(604), p).is_err());
         assert_eq!(parse_reached("9", 6, None, Split::Episodes), Ok((9, None)));
+    }
+
+    #[test]
+    fn a_game_session_is_a_time_and_a_note() {
+        assert_eq!(parse_played("1h30m Beat the second boss", 200), Ok((290, 90, Some("Beat the second boss".into()))));
+        assert_eq!(parse_played("45m", 0), Ok((45, 45, None)));
+        assert!(parse_played("Beat the boss", 0).is_err());
+        assert!(parse_played("", 0).is_err());
+        // Past the time to beat is fine: a game ends when you finish it.
+        assert_eq!(parse_reached("2h", 1300, Some(1320), Split::Time), Ok((1420, Some(120))));
     }
 
     #[test]

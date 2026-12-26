@@ -71,6 +71,16 @@ const LISTENING: &[Key] = &[
     count("tracks", "tracks"),
     text("genres", "genres"),
 ];
+/// Games. tend's game action fills these in from Wikidata and IGDB. `played` and `length` are
+/// minutes: progress so far (the sum of finished sessions) and the time to beat.
+const PLAYING: &[Key] = &[
+    text("developer", "developer"),
+    count("released", "released"),
+    text("genres", "genres"),
+    text("platforms", "platforms"),
+    count("played", "played"),
+    count("length", "length"),
+];
 const PAINTING: &[Key] = &[
     text("medium", "medium"),
     text("size", "size"),
@@ -88,6 +98,7 @@ pub fn keys(area: &str) -> &'static [Key] {
         "reading" => READING,
         "watching" => WATCHING,
         "listening" => LISTENING,
+        "playing" => PLAYING,
         "painting" => PAINTING,
         "writing" => WRITING,
         _ => &[],
@@ -139,6 +150,14 @@ pub struct Uda {
     pub artist: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracks: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub developer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platforms: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub played: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
 }
 
 impl Uda {
@@ -174,6 +193,10 @@ impl Uda {
             "episode" => number(&self.episode),
             "artist" => self.artist.clone(),
             "tracks" => number(&self.tracks),
+            "developer" => self.developer.clone(),
+            "platforms" => self.platforms.clone(),
+            "played" => number(&self.played),
+            "length" => number(&self.length),
             _ => None,
         }
     }
@@ -232,6 +255,16 @@ pub enum AreaData {
         year: Option<u32>,
         tracks: Option<u32>,
         genres: Option<String>,
+    },
+    Playing {
+        developer: Option<String>,
+        year: Option<u32>,
+        genres: Option<String>,
+        platforms: Option<String>,
+        /// Minutes played so far.
+        played: Option<u32>,
+        /// Minutes to beat it.
+        length: Option<u32>,
     },
     Painting {
         medium: Option<String>,
@@ -302,6 +335,14 @@ impl AreaData {
                 tracks: n("tracks"),
                 genres: s("genres"),
             },
+            "playing" => AreaData::Playing {
+                developer: s("developer"),
+                year: n("released"),
+                genres: s("genres"),
+                platforms: s("platforms"),
+                played: n("played"),
+                length: n("length"),
+            },
             "painting" => AreaData::Painting {
                 medium: s("medium"),
                 size: s("size"),
@@ -343,6 +384,12 @@ impl AreaData {
             (AreaData::Listening { year, .. }, "released") => n(year),
             (AreaData::Listening { tracks, .. }, "tracks") => n(tracks),
             (AreaData::Listening { genres, .. }, "genres") => genres.clone(),
+            (AreaData::Playing { developer, .. }, "developer") => developer.clone(),
+            (AreaData::Playing { year, .. }, "released") => n(year),
+            (AreaData::Playing { genres, .. }, "genres") => genres.clone(),
+            (AreaData::Playing { platforms, .. }, "platforms") => platforms.clone(),
+            (AreaData::Playing { played, .. }, "played") => n(played),
+            (AreaData::Playing { length, .. }, "length") => n(length),
             (AreaData::Painting { medium, .. }, "medium") => medium.clone(),
             (AreaData::Painting { size, .. }, "size") => size.clone(),
             (AreaData::Painting { reference, .. }, "reference") => reference.clone(),
@@ -376,6 +423,14 @@ impl AreaData {
                 let parts: Vec<String> = [artist.clone(), year.map(|y| y.to_string())].into_iter().flatten().collect();
                 (!parts.is_empty()).then(|| parts.join(" · "))
             }
+            AreaData::Playing { developer, year, played, length, .. } => match (played, length) {
+                (p, Some(l)) => Some(format!("{}/~{}", tend::registry::minutes(p.unwrap_or(0)), tend::registry::minutes(*l))),
+                (Some(p), None) => Some(format!("{} played", tend::registry::minutes(*p))),
+                (None, None) => {
+                    let parts: Vec<String> = [year.map(|y| y.to_string()), developer.clone()].into_iter().flatten().collect();
+                    (!parts.is_empty()).then(|| parts.join(" · "))
+                }
+            },
             AreaData::Painting { medium, size, .. } => {
                 let size = size.as_deref().map(times);
                 match (medium.as_deref(), size) {
@@ -573,6 +628,21 @@ pub fn modify_args(changes: &[Change]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_shows_time_played_against_its_length() {
+        let g = |played: Option<String>, length: Option<String>| AreaData::from_values("playing", |k| match k {
+            "played" => played.clone(),
+            "length" => length.clone(),
+            "released" => Some("2020".into()),
+            "developer" => Some("Supergiant Games".into()),
+            _ => None,
+        }).0;
+        assert_eq!(g(Some("200".into()), Some("1320".into())).progress().as_deref(), Some("3h20m/~22h"));
+        assert_eq!(g(Some("90".into()), None).progress().as_deref(), Some("1h30m played"));
+        assert_eq!(g(None, None).progress().as_deref(), Some("2020 · Supergiant Games"));
+        assert_eq!(g(None, None).get("developer").as_deref(), Some("Supergiant Games"));
+    }
 
     fn reading(page: Option<u32>, total: Option<u32>) -> AreaData {
         AreaData::Reading {

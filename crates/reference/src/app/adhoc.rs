@@ -118,6 +118,22 @@ pub fn parse_new_reached(input: &str) -> Result<(Option<u32>, Option<u32>), Stri
     }
 }
 
+/// A new game's line: `1h30m` played so far (still playing), or `done` after it (`20h done`), or
+/// empty, if it's finished. (part reached, minutes) as `parse_new_reached` gives them.
+pub fn parse_new_played(input: &str) -> Result<(Option<u32>, Option<u32>), String> {
+    let words: Vec<&str> = input.split_whitespace().collect();
+    let time = |w: &str| parse_minutes(w).ok_or_else(|| format!("`{w}` isn't a time like 45m or 1h30m"));
+    match words.as_slice() {
+        [] | ["done"] => Ok((None, None)),
+        [t, "done"] => Ok((None, Some(time(t)?))),
+        [t] => {
+            let m = time(t)?;
+            Ok((Some(m), Some(m)))
+        }
+        _ => Err("the time played (`1h30m`), with `done` after it if you finished: `20h done`".into()),
+    }
+}
+
 /// When it happened: now for today, else midday that day (only the day shows anywhere).
 fn moment(day: NaiveDate, today: NaiveDate) -> DateTime<Utc> {
     if day == today {
@@ -149,6 +165,9 @@ pub fn progress_prompt(state: &AppState, key: &str) -> String {
     };
     let Some(split) = split_of(state, item) else { return " Where did you stop? ".into() };
     let (done, total) = progress_of(item, split);
+    if split == Split::Time {
+        return format!(" {}: {} played so far. How long this time, and a day (`1h30m @ yesterday`) ", item.title, tend::registry::minutes(done));
+    }
     let of = total.map(|t| format!(" of {t}")).unwrap_or_default();
     format!(
         " {}: the {} you stopped at (after {done}{of}), the time, a day (`{} 40m @ yesterday`) ",
@@ -208,6 +227,7 @@ impl App {
             feelings: if part.is_none() { feelings.clone() } else { vec![] },
             note: if part.is_none() { note.clone() } else { None },
             fields: part.map(|(split, r)| vec![(split.fields().0, r)]).unwrap_or_default(),
+            text: vec![],
         };
         let session = part.map(|(split, r)| Logged {
             uuid: Uuid::new_v4(),
@@ -222,6 +242,7 @@ impl App {
             feelings: feelings.clone(),
             note: note.clone(),
             fields: vec![],
+            text: vec![],
         });
         let when = if day == today { String::new() } else { format!(" on {}", day.format("%a %d %b")) };
         let message = match part {
@@ -253,7 +274,8 @@ impl App {
         let Some(entry_uuid) = entry.task_uuid() else { return false };
         let (done, total) = progress_of(&entry, split);
         let from = done + 1;
-        let ended = total.is_some_and(|t| reached >= t);
+        // A game ends when you finish it, not when it passes its time to beat.
+        let ended = split != Split::Time && total.is_some_and(|t| reached >= t);
         let today = Local::now().date_naive();
         let session = Logged {
             uuid: Uuid::new_v4(),
@@ -268,6 +290,7 @@ impl App {
             feelings,
             note,
             fields: vec![],
+            text: vec![],
         };
         let (old, new) = self.resplit(&entry, split, reached, total, ended, today);
         let field = split.fields().0;
@@ -379,6 +402,16 @@ mod tests {
         assert!(past_day("soon", fri).is_err());
         assert!(past_day("fr", fri).is_err());
         assert!(split_day("Heat @", fri).is_err());
+    }
+
+    #[test]
+    fn a_new_game_is_still_playing_unless_it_says_done() {
+        assert_eq!(parse_new_played("1h30m"), Ok((Some(90), Some(90))));
+        assert_eq!(parse_new_played("20h done"), Ok((None, Some(1200))));
+        assert_eq!(parse_new_played(""), Ok((None, None)));
+        assert_eq!(parse_new_played("done"), Ok((None, None)));
+        assert!(parse_new_played("soon").is_err());
+        assert!(parse_new_played("1h done again").is_err());
     }
 
     #[test]

@@ -11,6 +11,7 @@
 //! command runs under a fresh trace ID, so the log shows everything one key set off.
 
 mod editor;
+pub mod form;
 mod keys;
 mod launch;
 pub mod layout;
@@ -159,6 +160,10 @@ pub enum Command {
     /// Ask for a note to jot into the inbox.
     Jot,
     JotSave(String),
+    /// The list form: a new item (`None`), or the item with this key filled in.
+    ListForm(Option<String>),
+    /// Save what the list form holds.
+    SaveForm(Box<form::ListForm>),
     /// Show this app in the Directory panes.
     SelectApp(String),
     /// Open this app's interface, handing it the terminal.
@@ -357,7 +362,7 @@ impl Ui {
             let key = item.key().to_string();
             if let crate::app::Finishing::Session { .. } = finishing {
                 tracing::info!(task = %item.reference, "media: an open session, so asking where it stopped first");
-                app.state.pending = Some(crate::app::Pending { key, finishing, log: None, reached: None, minutes: None, feelings: vec![] });
+                app.state.pending = Some(crate::app::Pending { key, finishing, log: None, reached: None, minutes: None, feelings: vec![], note: None });
                 self.modal = Some(Modal::input(InputPurpose::Reached, String::new()));
                 return Ok(());
             }
@@ -816,6 +821,48 @@ impl Ui {
             }
             Command::Triage(key) => self.triage_picker(app, key),
             Command::TriageTo(key, ty) => app.triage(&key, ty),
+            Command::ListForm(None) => {
+                let ty = selected_key(app).and_then(|k| app.state.rows.iter().find(|r| r.item.key() == k)).and_then(|r| r.item.planning.tend.ty.clone());
+                tracing::info!(?ty, "list form opened to add, on the selected row's type when it has one");
+                self.modal = Some(Modal::Form(Box::new(form::ListForm::add(&app.state, ty.as_deref()))));
+            }
+            Command::ListForm(Some(key)) => {
+                let item = app.state.rows.iter().find(|r| r.item.key() == key).map(|r| r.item.clone());
+                match item.filter(|i| i.planning.tend.ty.as_deref().and_then(|t| app.state.registry.types.get(t)).is_some_and(|t| t.is_listable())) {
+                    Some(item) => {
+                        tracing::info!(task = %item.reference, "list form opened to edit");
+                        self.modal = Some(Modal::Form(Box::new(form::ListForm::edit(&app.state, &item))));
+                    }
+                    None => app.state.notify("Y edits a list item: select one in Lists", true),
+                }
+            }
+            Command::SaveForm(mut f) => {
+                let fields: Vec<(&'static str, String)> = f.fields.iter().filter(|x| !matches!(x.key, "type" | "title")).map(|x| (x.key, x.value())).collect();
+                let (ty, title) = (f.value("type"), f.value("title"));
+                let saved = match f.mode.clone() {
+                    form::Mode::Add => app.add_list_item(&ty, &title, &fields),
+                    form::Mode::Edit(key) => app.edit_list_item(&key, &ty, &title, &fields),
+                    form::Mode::NewType => {
+                        let split = match f.value("split").as_str() {
+                            "pages" => Some(tend::Split::Pages),
+                            "episodes" => Some(tend::Split::Episodes),
+                            "time" => Some(tend::Split::Time),
+                            _ => None,
+                        };
+                        let name = f.value("name");
+                        let def = tend::LocalType { description: f.value("description"), area: f.value("area"), split };
+                        app.add_list_type(&name, def).map(|()| {
+                            // Straight on to its first item.
+                            self.modal = Some(Modal::Form(Box::new(form::ListForm::add(&app.state, Some(&name)))));
+                        })
+                    }
+                };
+                if let Err(why) = saved {
+                    tracing::info!(mode = ?f.mode, %why, "list form save refused, so it reopens as it was with the reason");
+                    f.error = Some(why);
+                    self.modal = Some(Modal::Form(f));
+                }
+            }
             Command::Promote => {
                 if let Some(key) = selected_key(app) {
                     app.promote(&key)
@@ -884,10 +931,11 @@ impl Ui {
                     return Ok(());
                 };
                 match crate::app::session_reached(&app.state, &key, &text) {
-                    Ok((reached, minutes)) => {
+                    Ok((reached, minutes, note)) => {
                         let pending = app.state.pending.as_mut().expect("checked above");
                         pending.reached = Some(reached);
                         pending.minutes = minutes;
+                        pending.note = note;
                         let finishing = pending.finishing.clone();
                         self.modal = Some(Modal::feelings(&app.state, key, finishing));
                     }
@@ -924,7 +972,7 @@ impl Ui {
                     let time = item.planning.tend.minutes.map(|m| format!("{m}m ")).unwrap_or_default();
                     let prefill = format!("{time}{note}").trim_end().to_string();
                     let finishing = crate::app::Finishing::Relog { entry: false };
-                    app.state.pending = Some(crate::app::Pending { key, finishing, log: None, reached: None, minutes: None, feelings });
+                    app.state.pending = Some(crate::app::Pending { key, finishing, log: None, reached: None, minutes: None, feelings, note: None });
                     self.modal = Some(Modal::input(InputPurpose::ChunkNote, prefill));
                 }
             }
@@ -938,7 +986,7 @@ impl Ui {
                 };
                 tracing::info!(%key, ?ty, "J: logging ad hoc, progress on an entry or something new");
                 let log = Some(crate::app::AdHoc { ty, title: String::new(), day: today });
-                app.state.pending = Some(crate::app::Pending { key, finishing: crate::app::Finishing::Log, log, reached: None, minutes: None, feelings: vec![] });
+                app.state.pending = Some(crate::app::Pending { key, finishing: crate::app::Finishing::Log, log, reached: None, minutes: None, feelings: vec![], note: None });
                 self.modal = Some(Modal::input(purpose, String::new()));
             }
             Command::LogTitle(text) => {
@@ -967,8 +1015,11 @@ impl Ui {
                 let today = chrono::Local::now().date_naive();
                 let Some(p) = app.state.pending.clone() else { return Ok(()) };
                 let Some(log) = p.log.as_ref() else { return Ok(()) };
-                let parsed = match log.ty {
+                let parsed = match &log.ty {
                     None => crate::app::parse_progress(&app.state, &p.key, &text, today).map(|(r, m, d)| (Some(r), m, d)),
+                    Some(ty) if app.state.registry.types.get(ty.as_str()).and_then(|t| t.split) == Some(tend::Split::Time) => {
+                        crate::app::parse_new_played(&text).map(|(r, m)| (r, m, log.day))
+                    }
                     Some(_) => crate::app::parse_new_reached(&text).map(|(r, m)| (r, m, log.day)),
                 };
                 match parsed {
@@ -991,11 +1042,19 @@ impl Ui {
             }
             Command::FeelingsPicked(key, finishing, feelings) => match finishing {
                 crate::app::Finishing::Chunk { .. } => {
-                    app.state.pending = Some(crate::app::Pending { key, finishing, log: None, reached: None, minutes: None, feelings });
+                    app.state.pending = Some(crate::app::Pending { key, finishing, log: None, reached: None, minutes: None, feelings, note: None });
                     self.modal = Some(Modal::input(InputPurpose::ChunkNote, String::new()));
                 }
                 crate::app::Finishing::Session { .. } => {
-                    if let Some(p) = app.state.pending.as_mut().filter(|p| p.key == key) {
+                    let timed = app.state.pending.as_ref().is_some_and(|p| p.key == key && p.note.is_some());
+                    if timed && let Some(p) = app.state.pending.take() {
+                        // A game session's note came with its time (`1h30m Beat the second boss`).
+                        tracing::info!(%key, "timed session: the note came with the time, so no note prompt");
+                        let (Some(reached), crate::app::Finishing::Session { parent }) = (p.reached, p.finishing) else { return Ok(()) };
+                        if app.finish_session(&key, reached, p.minutes, feelings, p.note.filter(|n| !n.is_empty())) {
+                            self.modal = Some(Modal::feelings(&app.state, parent, crate::app::Finishing::Entry));
+                        }
+                    } else if let Some(p) = app.state.pending.as_mut().filter(|p| p.key == key) {
                         p.feelings = feelings;
                         self.modal = Some(Modal::input(InputPurpose::ChunkNote, String::new()));
                     }
@@ -1026,7 +1085,7 @@ impl Ui {
                     let (minutes, note) = crate::app::split_note(&text);
                     app.relog(&key, feelings, minutes, note);
                 }
-                Some(crate::app::Pending { key, finishing: crate::app::Finishing::Log, log: Some(log), reached, minutes, feelings }) => {
+                Some(crate::app::Pending { key, finishing: crate::app::Finishing::Log, log: Some(log), reached, minutes, feelings, .. }) => {
                     let note = Some(text.trim().to_string()).filter(|t| !t.is_empty());
                     match (&log.ty, reached) {
                         (None, Some(reached)) => {

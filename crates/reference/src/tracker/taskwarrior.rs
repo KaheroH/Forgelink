@@ -197,6 +197,8 @@ pub struct Logged {
     pub note: Option<String>,
     /// Numeric fields to set (`page`, `episode`).
     pub fields: Vec<(&'static str, u32)>,
+    /// Text fields to set (`developer`, `author`).
+    pub text: Vec<(&'static str, String)>,
 }
 
 /// The end of the due day, so the task turns overdue when the day is over rather than as it
@@ -711,6 +713,9 @@ impl Taskwarrior {
         }
         for (k, v) in &l.fields {
             put(k, (*v).into());
+        }
+        for (k, v) in &l.text {
+            put(k, v.as_str().into());
         }
         if let Some(end) = l.end {
             let at = end.format("%Y%m%dT%H%M%SZ").to_string();

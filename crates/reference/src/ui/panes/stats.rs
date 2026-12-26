@@ -30,6 +30,8 @@ pub struct Month {
     pub finished: BTreeMap<String, usize>,
     pub pages: u32,
     pub episodes: u32,
+    /// Minutes played: games' finished sessions.
+    pub played: u32,
     pub minutes: u32,
     pub read: f64,
     pub feelings: BTreeMap<String, usize>,
@@ -45,6 +47,7 @@ pub fn months(events: &[Event]) -> BTreeMap<std::cmp::Reverse<NaiveDate>, Month>
         match e.split {
             Some(Split::Pages) => m.pages += e.amount,
             Some(Split::Episodes) => m.episodes += e.amount,
+            Some(Split::Time) => m.played += e.amount,
             None => {}
         }
         m.minutes += e.minutes;
@@ -83,8 +86,14 @@ impl Pane for Stats {
         let ms = months(&events);
         let minutes: u32 = ms.values().map(|m| m.minutes).sum();
         let read: f64 = ms.values().map(|m| m.read).sum();
+        let played: u32 = ms.values().map(|m| m.played).sum();
         let months = if ms.len() == 1 { "1 month".to_string() } else { format!("{} months", ms.len()) };
-        format!("Stats · {months} · {:.1} h watched · {:.1} h read", f64::from(minutes) / 60.0, read / 60.0)
+        format!(
+            "Stats · {months} · {:.1} h watched · {:.1} h read · {:.1} h played",
+            f64::from(minutes) / 60.0,
+            read / 60.0,
+            f64::from(played) / 60.0
+        )
     }
 
     fn render(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {
@@ -106,11 +115,12 @@ impl Pane for Stats {
                 Cell::from(count(m.episodes)),
                 Cell::from(hours(f64::from(m.minutes))),
                 Cell::from(hours(m.read)),
+                Cell::from(hours(f64::from(m.played))),
                 Cell::from(Span::styled(top_feelings(m), theme::warn())),
             ]);
             if Some(*month) == selected_month && i == at { row.style(theme::range()) } else { row }
         });
-        let header = TableRow::new(["month", "finished", "pages", "eps", "watch h", "read h", "felt most"])
+        let header = TableRow::new(["month", "finished", "pages", "eps", "watch h", "read h", "play h", "felt most"])
             .style(theme::dim().add_modifier(Modifier::BOLD));
         let widths = [
             Constraint::Length(8),
@@ -118,6 +128,7 @@ impl Pane for Stats {
             Constraint::Length(5),
             Constraint::Length(4),
             Constraint::Length(7),
+            Constraint::Length(6),
             Constraint::Length(6),
             Constraint::Fill(2),
         ];

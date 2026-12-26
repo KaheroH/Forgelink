@@ -3369,7 +3369,7 @@ dependencies = [
 [[package]]
 name = "tend"
 version = "0.1.0"
-source = "git+https://github.com/KaheroH/tend?branch=root#d256f98fe399d1334868a97bc8c7364f8058f0ab"
+source = "git+https://github.com/KaheroH/tend?branch=root#1d16f71e83612ca941182a083a0986717d53fbcc"
 dependencies = [
  "dirs",
  "serde",

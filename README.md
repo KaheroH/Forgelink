@@ -207,17 +207,23 @@ words_per_page = 275
 
 Time left shows in the Lists rows (`p. 500/604 · ~1.1 h left`) and the detail pane (`left  ~1.1 h at 440 wpm (measured, 4 sessions)`). A series' is the episodes left × its runtime, and a film's its runtime. A book's or paper's is the words left ÷ words a minute. Words a page are `words_total` ÷ `pages_total` when the entry has both, else `words_per_page`. Words a minute are `wpm` until 3 finished sessions or chunks of that type (book, paper) have a time, and then the words over the minutes of the last 10 of them. Fixed chunks get their time as their `estimate`.
 
+`y` in Lists opens the list form, to add an item straight onto a list without the inbox: its type (←→ to change it), its title, and the type's own fields (a game's developer, released, genres, platforms, played and length). Tab and Shift-Tab move between fields, Enter saves and Esc closes. Counts must be whole numbers, and a refused save keeps the form open with the reason under it. The new item is at the list stage, so nothing runs until `+` promotes it. `Y` opens the form on the selected item, filled in, and writes only what changed: a new type moves it to that type's area (`life.playing.hades`).
+
+The form's last type, "new list type…", defines one: a name, a description, an area, and how progress is counted (none, pages, episodes or time). Progress needs an area that holds its fields (pages: reading's `page` and `pages_total`; episodes: watching's; time: playing's `played` and `length`), so a type in a new area can only be listed. It's saved to tend's `types.toml` and offered at once, and the form moves on to its first item. On the personal hosts that file is in the NixOS config, so committing it shares the type with the other hosts.
+
 `J` in the Diary or Lists logs something watched or read ad hoc, with nothing planned for it. The picker offers more of the selected book, paper or series (or the one a selected Diary row belongs to) while it's open, then something new of each type in the registry:
 
 - More of an entry asks where you stopped, the time and the day in one line (`230 40m @ yesterday`), then feelings and a note. It becomes a finished session (`Dune by Frank Herbert: pp. 143–230`), and the entry's page or episode moves up to it. Fixed chunks still to do are split again from there, the same size on the same weekdays, starting on the day the first of them had (or today, if that's past). Open sessions are left as they are. Reaching the end leads into the entry's own finish, as `d` does.
 - Something new asks for its title, with `@` and a day if it wasn't today (`Heat (1995) @ dec 20`: `yesterday`, a weekday, `dec 20` or `2026-12-20`, never one in the future). A book, paper or series then asks where you stopped and the time (`120 40m`). Leave that empty, or give only a time, if you finished it. Then feelings, then the review in `$EDITOR` for a finished one or a one-line note for a part. A finished entry goes straight into the Diary. A part is an open entry in Lists, at that page or episode, with the part as a finished session.
+
+A game counts time, not pages: a session is how long it was and a note on one line (`1h30m Beat the second boss`), added to `played`, then feelings. Its row reads `3h20m/~22h` against IGDB's time to beat, or `3h20m played` without one, and a game never finishes by reaching its length: `d` on the entry finishes it. `J` on something new takes the time played so far (`1h30m`), or nothing, or `20h done` for a finished one.
 
 A new entry has `tend_stage:logged`, so the dispatcher never runs its action (nothing goes to Radarr, Sonarr or Lidarr) and runs the type's `lookup` instead, which fills in the year, runtime, pages and the rest. It stays off the plan like a list item. `+` promotes it like one if you want it fetched after all. Esc at any prompt, or exiting the editor with an error, logs nothing, and `u` undoes a log.
 
 Two panes read what that leaves behind:
 
 - `diary`: every finished entry and chunk, newest first, by month: the day, type, title, feelings and the first line of the note. `c` on a row edits what was logged with the same popups as when it was finished, filled in: feelings, then for a chunk or session its time and note on one line (`45m The water of life`; clearing the line clears both), or for a film or book its review in `$EDITOR`. The note is replaced in place, keeping its timestamp. Esc, or exiting the editor with an error, changes nothing, and `u` undoes a saved edit.
-- `stats`: the same by month: finished entries by type, pages and episodes (a chunk counts its span; an entry finished without chunks counts its total, less what its chunks covered), hours watched (films' runtime, and episodes × the series' runtime), hours read (the time given at `d`, else the pages at the type's speed), and the three feelings logged most. It has no cursor: the month of whatever is selected is highlighted.
+- `stats`: the same by month: finished entries by type, hours played, pages and episodes (a chunk counts its span; an entry finished without chunks counts its total, less what its chunks covered), hours watched (films' runtime, and episodes × the series' runtime), hours read (the time given at `d`, else the pages at the type's speed), and the three feelings logged most. It has no cursor: the month of whatever is selected is highlighted.
 
 A layout with both, reading from the month to the entry:
 
@@ -305,7 +311,8 @@ D        delete a chunk (asks first)
 P        plan sub-issues on their Project start date (on an issue: all of them)
 L        link the task to docs (URL, then title)
 w        jot into the tend inbox                   m     triage the selected note
-J        (diary, lists) log something watched or read ad hoc
+J        (diary, lists) log something watched, read or played ad hoc
+y        (lists) add to a list, or define a list type   Y     edit the selected list item
 +        promote a list item                       !     retry its action
 l        (directory, app) open the app
 M-1..9   switch view (bare digits are a count)      Tab   next pane

@@ -84,7 +84,9 @@ pub fn events(state: &AppState) -> Vec<Event<'_>> {
         }
         let Some(ty) = media_type(state, row) else { continue };
         let split = state.registry.types.get(&ty).and_then(|t| t.split);
+        // A game counts only its played sessions: finishing one isn't playing its time to beat.
         let amount = split
+            .filter(|s| *s != Split::Time)
             .and_then(|s| number(row, s.fields().1))
             .map_or(0, |total| total.saturating_sub(chunked.get(row.item.key()).copied().unwrap_or(0)));
         let area = state.registry.types.get(&ty).and_then(|t| t.area.clone()).unwrap_or_default();

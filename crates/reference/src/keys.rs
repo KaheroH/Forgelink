@@ -103,6 +103,10 @@ pub enum Action {
     Jot,
     /// Diary and Lists: log something watched or read ad hoc.
     LogAdHoc,
+    /// Lists: the list form, to add an item (or define a list type).
+    ListAdd,
+    /// Lists: the list form on the selected item.
+    ListEdit,
     /// Start a range at the selection; `x` then grabs every row up to where the cursor is.
     Visual,
 }
@@ -190,6 +194,8 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::Launch, &["l"]),
     (Action::Jot, &["w"]),
     (Action::LogAdHoc, &["J"]),
+    (Action::ListAdd, &["y"]),
+    (Action::ListEdit, &["Y"]),
     (Action::Visual, &["V"]),
 ];
 
