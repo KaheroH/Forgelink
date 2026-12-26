@@ -6,7 +6,8 @@
 //! `reorder`) return the values to write and leave the writing to the app.
 //!
 //! Only tasks sit on days. An issue or MR gets onto the plan by being broken into chunks – tasks
-//! whose `forgeparent` points back at it – and until then it waits in the backlog.
+//! whose `forgeparent` points back at it – and until then it waits in the backlog. A task with
+//! chunks of its own (a book split into sessions) leaves the backlog the same way.
 
 pub mod editor;
 
@@ -193,6 +194,9 @@ impl<'a> Plan<'a> {
             match item.do_date() {
                 Some(day) => placed.push((day, entry)),
                 None if item.is_waiting(today) => {}
+                // A task with chunks (a book split into sessions, say) is planned through them,
+                // as a broken-down issue is.
+                None if chunked.contains(item.key()) => {}
                 None => backlog.push(BacklogEntry {
                     row,
                     why: Waiting::Unscheduled,
@@ -733,7 +737,11 @@ mod tests {
         later.item.reference = "later".into();
         later.item.start_date = Some(date("2027-02-01"));
 
-        let rows = [broken_down, chunk, needs_breakdown, review, later];
+        let book = task("book");
+        let mut session = on("session", "2026-12-18");
+        session.item.planning.parent = Some("task:book".into());
+
+        let rows = [broken_down, chunk, needs_breakdown, review, later, book, session];
         let plan = build(&rows);
         let backlog: Vec<(&str, Waiting, bool)> = plan
             .backlog
@@ -747,7 +755,7 @@ mod tests {
                 ("needs-breakdown", Waiting::BreakDown, false),
                 ("review", Waiting::Review, false),
             ],
-            "the chunked issue and the waiting one stay out; the chunk inherits its parent's deadline"
+            "the chunked issue and task and the waiting one stay out; the chunk inherits its parent's deadline"
         );
     }
 

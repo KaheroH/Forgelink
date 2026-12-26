@@ -109,7 +109,7 @@ The view has four panes:
 - `week`: Monday to Friday of the plan's day, plus any weekend day with something on it. Each day shows its load against capacity, and a bar of done (`█`), still to do (`▒`) and free (`░`), red when the day is over. With `[plan] measure = "tasks"` a day reads `2/5 done` instead, its bar is scaled to the week's busiest day, and estimates disappear from task lines.
 - `day`: one day's tasks in order, what's due that day, and what got done, dimmed. On today it starts with what's carried over: anything still open from an earlier day, until it's moved or done.
 - `agenda`: every day after today that has tasks or deadlines.
-- `backlog`: unscheduled chunks, issues and MRs with no chunks yet (`break down`), and review requests, nearest deadline first. Deadlines within `warn_days` with nothing scheduled are red.
+- `backlog`: unscheduled chunks, unscheduled tasks with no chunks of their own, issues and MRs with no chunks yet (`break down`), and review requests, nearest deadline first. Anything with chunks is planned through them, so a book split into sessions leaves it like a broken-down issue. Deadlines within `warn_days` with nothing scheduled are red.
 
 `b` breaks the selected item down in `$EDITOR`, one chunk per line:
 
