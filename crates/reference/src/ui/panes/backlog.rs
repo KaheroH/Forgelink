@@ -55,6 +55,10 @@ fn listing(state: &AppState) -> Listing {
 }
 
 impl Pane for Backlog {
+    fn order(&self, state: &AppState) -> Vec<String> {
+        listing(state).order()
+    }
+
     fn title(&self, state: &AppState) -> String {
         let plan = plan(state);
         let urgent = plan.backlog.iter().filter(|b| b.urgent).count();

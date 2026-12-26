@@ -77,6 +77,12 @@ history_days = 14
 [writing]
 # vault = "~/ghq/github.com/KaheroH/Writing"
 
+# What d asks on a finished chunk ("pp. 101–200") or a finished film, book or album: any number
+# of these, stored in the `feelings` UDA. Stats counts them by month.
+[media]
+feelings = ["moved", "joyful", "comforted", "inspired", "curious", "amused", "tense",
+            "unsettled", "melancholy", "angry", "bored", "drained"]
+
 # Rebind any action by name: one key or a list. A binding replaces that action's keys, [] unbinds
 # it, and two actions on one key is an error at startup. The defaults suit classic Colemak.
 # [keys]
@@ -153,6 +159,8 @@ pub struct Config {
     pub plan: PlanConfig,
     #[serde(default)]
     pub writing: WritingConfig,
+    #[serde(default)]
+    pub media: MediaConfig,
     /// Rebindings on top of the Colemak defaults; see `keys`.
     #[serde(default)]
     pub keys: std::collections::HashMap<crate::keys::Action, crate::keys::Binding>,
@@ -190,6 +198,31 @@ impl Default for TaskConfig {
             time: TimeMode::default(),
         }
     }
+}
+
+/// Films, series, books and the rest that tend tracks: how finishing one is logged.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediaConfig {
+    /// The feelings `d` offers on a finished chunk or entry, in this order. Several can be
+    /// picked; they're stored comma-separated in the `feelings` UDA, and Stats counts them.
+    #[serde(default = "default_feelings")]
+    pub feelings: Vec<String>,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self { feelings: default_feelings() }
+    }
+}
+
+fn default_feelings() -> Vec<String> {
+    [
+        "moved", "joyful", "comforted", "inspired", "curious", "amused", "tense", "unsettled",
+        "melancholy", "angry", "bored", "drained",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 /// Where writing tasks' `note` paths point.

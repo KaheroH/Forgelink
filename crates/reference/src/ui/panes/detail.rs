@@ -110,6 +110,20 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
             lines.push(field("file", tend.file.clone()));
         }
     }
+    // A chunk of a book or series has no tend type of its own, so these sit outside the block.
+    if let Some((from, to)) = tend.span {
+        let unit = item
+            .planning
+            .parent
+            .as_deref()
+            .and_then(|p| state.rows.iter().find(|r| r.item.key() == p))
+            .and_then(|p| crate::app::split_of(state, &p.item));
+        let span = unit.map_or_else(|| format!("{from}–{to}"), |u| u.span(from, to));
+        lines.push(field("covers", span));
+    }
+    if !tend.feelings.is_empty() {
+        lines.push(field("felt", Span::styled(tend.feelings.join(", "), theme::warn())));
+    }
     let area = item.area();
     if area != crate::area::CODING {
         lines.push(field("area", area.to_string()));
@@ -118,6 +132,11 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
         if let Some(value) = item.planning.fields.get(key.name) {
             lines.push(field(key.label, value));
         }
+    }
+    // The synopsis a tend action stored (Radarr's, Sonarr's), wrapped under the fields.
+    if !item.planning.tend.overview.is_empty() {
+        lines.push(Line::default());
+        lines.push(Line::raw(item.planning.tend.overview.clone()));
     }
     if area == "cooking" && item.planning.parent.is_none() && item.task_uuid().is_some() {
         let (count, last) = crate::fields::attempts(&state.rows, item.key());

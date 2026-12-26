@@ -80,6 +80,14 @@ pub enum Command {
     ClearFilters,
     ToggleDeferred,
     ToggleChunks,
+    /// Start or cancel a range at the selection (`V`).
+    Visual,
+    /// Feelings chosen for a chunk or entry about to be finished.
+    FeelingsPicked(String, crate::app::Finishing, Vec<String>),
+    /// The note for the chunk whose feelings are waiting in `pending_feelings` (empty: none).
+    ChunkNote(String),
+    /// Split the selected media entry into chunks of this many pages or episodes.
+    SplitBy(String),
     /// Hide or show one forge's items, by its config name.
     ToggleForge(String),
     ToggleArea(String),
@@ -330,6 +338,19 @@ impl Ui {
     /// `d`. A cooking attempt (an unfinished chunk of a dish) asks for a tasting note first;
     /// everything else is finished straight away.
     fn mark_done(&mut self, app: &mut App, terminal: &mut DefaultTerminal) -> Result<()> {
+        // A chunk of a book or series, or a film, book or album: feelings first, then a note.
+        if let Some(item) = app.state.selected_row().map(|r| r.item.clone())
+            && let Some(finishing) = crate::app::finishing(&app.state, &item)
+        {
+            tracing::info!(task = %item.reference, ?finishing, "media: asking for feelings before finishing it");
+            self.modal = Some(Modal::Feelings {
+                key: item.key().to_string(),
+                finishing,
+                chosen: vec![false; app.state.feelings.len()],
+                index: 0,
+            });
+            return Ok(());
+        }
         let attempt = app
             .state
             .selected_row()
@@ -368,6 +389,26 @@ impl Ui {
                 tracing::info!(task = %attempt.reference, chars = note.len(), "attempt finished with a tasting note");
                 app.perform(ForgeAction::MarkDone { note: Some(note) });
             }
+        }
+        Ok(())
+    }
+
+    /// The review note for a finished entry, in `$EDITOR`, like a tasting note: empty finishes
+    /// it without one, and backing out keeps it open.
+    fn review_note(&mut self, app: &mut App, terminal: &mut DefaultTerminal, key: &str, feelings: Vec<String>) -> Result<()> {
+        let title = app.state.rows.iter().find(|r| r.item.key() == key).map(|r| r.item.title.clone()).unwrap_or_default();
+        let felt = if feelings.is_empty() { String::new() } else { format!(" ({})", feelings.join(", ")) };
+        let header = format!(
+            "How was {title}{felt}? What stayed with you.\n\
+             Leave it empty to finish without a note. Exit with an error (:cq in vim) to keep it open."
+        );
+        match editor::edit_note(terminal, &header)? {
+            editor::Note::BackedOut => {
+                tracing::info!(%key, "review note backed out, so the entry stays open");
+                app.state.notify(format!("{title} left open"), false);
+            }
+            editor::Note::Empty => app.finish_entry(key, feelings, None),
+            editor::Note::Text(note) => app.finish_entry(key, feelings, Some(note)),
         }
         Ok(())
     }
@@ -473,6 +514,14 @@ impl Ui {
             app.state.notify("Nothing selected", true);
             return Ok(());
         };
+        // A book, paper or series splits by pages or episodes instead.
+        if let Some(prompt) = crate::app::split_prompt(&app.state, &row.item) {
+            match prompt {
+                Ok(_) => self.modal = Some(Modal::input(InputPurpose::Split, String::new())),
+                Err(why) => app.state.notify(why, true),
+            }
+            return Ok(());
+        }
         let parent = match &row.item.planning.parent {
             Some(url) => match app.state.rows.iter().find(|r| r.item.key() == url) {
                 Some(parent) => parent.item.clone(),
@@ -683,10 +732,19 @@ impl Ui {
             Command::ToggleChunks => app.state.toggle_chunks(),
             Command::ToggleForge(name) => app.toggle_forge(name),
             Command::ToggleArea(name) => app.toggle_area(name),
+            // Esc undoes the most recent kind of thing first: a range, then a grab, then filters.
             Command::ClearFilters => {
-                app.state.set_filter(String::new());
-                app.state.set_epic_filter(None);
-                app.state.set_area_filter(None);
+                if app.state.visual.take().is_some() {
+                    app.state.notify("Range cancelled", false);
+                } else if !app.state.grabbed.is_empty() {
+                    let n = app.state.grabbed.len();
+                    app.state.grabbed.clear();
+                    app.state.notify(format!("Let go of {n} held"), false);
+                } else {
+                    app.state.set_filter(String::new());
+                    app.state.set_epic_filter(None);
+                    app.state.set_area_filter(None);
+                }
             }
             Command::Help => self.modal = Some(Modal::Help),
             Command::TriageSelected => {
@@ -738,9 +796,42 @@ impl Ui {
                     app.reorder(&key, delta)
                 }
             }
-            Command::Grab => {
+            Command::Grab => match app.state.visual.take() {
+                Some(anchor) => {
+                    let order = self.view().focused_order(&app.state);
+                    app.grab_range(&anchor, &order);
+                }
+                None => {
+                    if let Some(key) = selected_key(app) {
+                        app.toggle_grab(&key)
+                    }
+                }
+            },
+            Command::Visual => match app.state.visual.take() {
+                Some(_) => app.state.notify("Range cancelled", false),
+                None => {
+                    if let Some(key) = selected_key(app) {
+                        let grab = app.state.keys.label(crate::keys::Action::Grab);
+                        app.state.visual = Some(key);
+                        app.state.notify(format!("Range started – move, then {grab} grabs it; Esc cancels"), false);
+                    }
+                }
+            },
+            Command::FeelingsPicked(key, finishing, feelings) => match finishing {
+                crate::app::Finishing::Chunk { .. } => {
+                    app.state.pending_feelings = Some((key, feelings));
+                    self.modal = Some(Modal::input(InputPurpose::ChunkNote, String::new()));
+                }
+                crate::app::Finishing::Entry => self.review_note(app, terminal, &key, feelings)?,
+            },
+            Command::ChunkNote(text) => {
+                if let Some((key, feelings)) = app.state.pending_feelings.take() {
+                    app.finish_chunk(&key, feelings, (!text.is_empty()).then_some(text));
+                }
+            }
+            Command::SplitBy(size) => {
                 if let Some(key) = selected_key(app) {
-                    app.toggle_grab(&key)
+                    app.split_entry(&key, &size)
                 }
             }
             Command::Drop { day, at } => {
@@ -829,9 +920,11 @@ impl Ui {
     }
 
     fn draw(&mut self, frame: &mut Frame, state: &AppState) {
-        let [header, body, footer] = Layout::vertical([
+        let holding = !state.grabbed.is_empty() || state.visual.is_some();
+        let [header, body, held, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
+            Constraint::Length(u16::from(holding)),
             Constraint::Length(1),
         ])
         .areas(frame.area());
@@ -926,6 +1019,9 @@ impl Ui {
             pane.render(frame, inner, state);
         }
 
+        if holding {
+            frame.render_widget(held_line(state), held);
+        }
         self.draw_footer(frame, footer, state);
         if let Some(modal) = &self.modal {
             modal.draw(frame, state);
@@ -968,6 +1064,32 @@ impl Ui {
 }
 
 /// The selected row's key, or a notice that nothing is selected.
+/// `◆ Holding 3: Water the plants · Call the bank · Dune – p drops on Fri 25, Esc lets go`, or
+/// the range in progress. Shown above the footer in every view while anything is held.
+fn held_line(state: &AppState) -> Line<'static> {
+    let label = |a| state.keys.label(a);
+    if state.visual.is_some() {
+        return Line::from(vec![
+            Span::styled("▌ Range ", theme::key()),
+            Span::styled(format!("– move, then {} grabs it; Esc cancels", label(crate::keys::Action::Grab)), theme::dim()),
+        ]);
+    }
+    let title = |k: &String| state.rows.iter().find(|r| r.item.key() == k).map_or_else(|| k.clone(), |r| r.item.title.clone());
+    let titles: Vec<String> = state.grabbed.iter().map(title).collect();
+    Line::from(vec![
+        Span::styled(format!("◆ Holding {}: ", state.grabbed.len()), theme::key()),
+        Span::raw(titles.join(" · ")),
+        Span::styled(
+            format!(
+                " – {} drops on {}, Esc lets go",
+                label(crate::keys::Action::Drop),
+                state.plan_day.format("%a %d %b")
+            ),
+            theme::dim(),
+        ),
+    ])
+}
+
 fn selected_key(app: &mut App) -> Option<String> {
     let key = app.state.selected.clone();
     if key.is_none() {

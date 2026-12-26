@@ -65,7 +65,7 @@ pub fn topology() -> flowmap::Topology {
         &["area", "fields", "wordcount", "app::words"],
     );
     // tend: inbox, lists, the directory and the registry behind them.
-    let t = node(t, "tend", "tend", &["tendlink", "app::lists", "ui::launch"]);
+    let t = node(t, "tend", "tend", &["tendlink", "app::lists", "app::media", "ui::launch"]);
     let t = t.column("Sources");
     let t = node(t, "forge.github", "GitHub client", &["forge::github"]);
     let t = node(t, "forge.gitlab", "GitLab client", &["forge::gitlab"]);

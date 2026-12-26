@@ -8,6 +8,7 @@ mod areas;
 mod backlog;
 mod day;
 mod detail;
+mod diary;
 mod directory;
 mod done;
 pub(crate) use detail::{chunk_lines, link_lines};
@@ -18,6 +19,7 @@ mod items;
 mod lists;
 mod log;
 mod planning;
+mod stats;
 mod tendapp;
 mod week;
 
@@ -44,6 +46,12 @@ pub trait Pane {
     /// meaning.
     fn handle(&mut self, _action: Action, _state: &AppState) -> Option<Command> {
         None
+    }
+
+    /// The keys of the rows this pane lists, top to bottom, for `V` ranges. Empty for panes
+    /// whose rows can't be grabbed.
+    fn order(&self, _state: &AppState) -> Vec<String> {
+        vec![]
     }
 
     /// Footer hints while focused: the actions, whose keys the keymap supplies, and what they do.
@@ -126,6 +134,16 @@ pub const REGISTRY: &[PaneKind] = &[
         name: "lists",
         about: "Things to watch, hear and read, by type; + promotes, ! retries",
         make: || Box::new(lists::Lists::default()),
+    },
+    PaneKind {
+        name: "diary",
+        about: "Finished films, books, albums and chunks by month, with feelings and notes",
+        make: || Box::new(diary::Diary::default()),
+    },
+    PaneKind {
+        name: "stats",
+        about: "The diary by month: finished by type, pages, episodes, hours, feelings",
+        make: || Box::new(stats::Stats::default()),
     },
     PaneKind {
         name: "directory",

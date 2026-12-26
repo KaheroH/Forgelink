@@ -134,6 +134,11 @@ impl View {
         }
     }
 
+    /// The focused pane's rows, top to bottom (see `Pane::order`).
+    pub fn focused_order(&mut self, state: &crate::app::AppState) -> Vec<String> {
+        self.focused().order(state)
+    }
+
     pub fn focused(&mut self) -> &mut Box<dyn Pane> {
         self.panes
             .get_mut(&self.focus)

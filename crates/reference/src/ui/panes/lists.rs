@@ -47,6 +47,20 @@ fn by_type(state: &AppState) -> BTreeMap<String, Vec<&Row>> {
     map
 }
 
+/// `◆ ` on a held row, like the plan panes' marker.
+fn held(r: &Row, state: &AppState) -> Span<'static> {
+    if state.grabbed.iter().any(|k| k == r.item.key()) {
+        Span::styled("◆ ", theme::accent())
+    } else {
+        Span::raw("  ")
+    }
+}
+
+/// `  p. 143/428`, `  ep. 3/10`, `  1995 · 170 min`: the entry's fields in short, if any.
+fn progress(r: &Row) -> String {
+    r.item.planning.fields.progress().map(|p| format!("  {p}")).unwrap_or_default()
+}
+
 pub fn state_style(s: Option<State>) -> Style {
     match s {
         Some(State::Ready | State::Done) => theme::good(),
@@ -80,11 +94,18 @@ fn listing(state: &AppState) -> Listing {
         for r in rows {
             let t = &r.item.planning.tend;
             let line = if t.stage == Some(Stage::List) {
-                Line::from(vec![Span::styled("  ○ ", theme::dim()), Span::raw(r.item.title.clone())])
+                Line::from(vec![
+                    held(r, state),
+                    Span::styled("○ ", theme::dim()),
+                    Span::raw(r.item.title.clone()),
+                    Span::styled(progress(r), theme::dim()),
+                ])
             } else {
                 Line::from(vec![
-                    Span::styled("  ▸ ", state_style(t.state)),
+                    held(r, state),
+                    Span::styled("▸ ", state_style(t.state)),
                     Span::raw(r.item.title.clone()),
+                    Span::styled(progress(r), theme::dim()),
                     Span::styled(format!("  {}", t.badge()), state_style(t.state)),
                 ])
             };
@@ -95,6 +116,10 @@ fn listing(state: &AppState) -> Listing {
 }
 
 impl Pane for Lists {
+    fn order(&self, state: &AppState) -> Vec<String> {
+        listing(state).order()
+    }
+
     fn title(&self, state: &AppState) -> String {
         let types = by_type(state);
         let all: Vec<&&Row> = types.values().flatten().collect();
@@ -113,6 +138,13 @@ impl Pane for Lists {
     }
 
     fn hints(&self) -> &'static [Hint] {
-        &[(&[Action::Down, Action::Up], "move"), (&[Action::Promote], "promote"), (&[Action::Retry], "retry")]
+        &[
+            (&[Action::Promote], "promote"),
+            (&[Action::Retry], "retry"),
+            (&[Action::BreakDown], "split"),
+            (&[Action::MarkDone], "finish"),
+            (&[Action::Grab, Action::Drop], "grab/drop"),
+            (&[Action::Visual], "range"),
+        ]
     }
 }

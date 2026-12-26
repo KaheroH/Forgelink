@@ -13,26 +13,9 @@ use serde::{Deserialize, Serialize};
 use tend::{Stage, State};
 use tracing::{debug, instrument};
 
-/// `rc.` overrides for tend's UDAs, so `task` knows them without the home-manager taskrc. A test
-/// checks this list against `tend::uda::rc_overrides`, so the two can't drift.
-pub const OVERRIDES: &[&str] = &[
-    "rc.uda.tend_type.type=string",
-    "rc.uda.tend_type.label=Type",
-    "rc.uda.tend_stage.type=string",
-    "rc.uda.tend_stage.label=Stage",
-    "rc.uda.tend_state.type=string",
-    "rc.uda.tend_state.label=State",
-    "rc.uda.tend_status.type=string",
-    "rc.uda.tend_status.label=Status",
-    "rc.uda.tend_ref.type=string",
-    "rc.uda.tend_ref.label=Ref",
-    "rc.uda.tend_key.type=string",
-    "rc.uda.tend_key.label=Key",
-    "rc.uda.tend_trace.type=string",
-    "rc.uda.tend_trace.label=Trace",
-    "rc.uda.tend_file.type=string",
-    "rc.uda.tend_file.label=File",
-];
+/// `rc.` overrides for tend's UDAs (its own and the media ones), so `task` knows them without
+/// the home-manager taskrc. Straight from `tend::uda::rc_overrides`, so the two can't drift.
+pub static OVERRIDES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(tend::uda::rc_overrides);
 
 /// The tend UDAs as `task export` prints them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -53,6 +36,15 @@ pub struct Uda {
     pub tend_trace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tend_file: Option<String>,
+    /// On a chunk of a media entry: the first and last page or episode it covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tend_from: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tend_to: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feelings: Option<String>,
 }
 
 /// What a row knows about its place in tend.
@@ -64,6 +56,10 @@ pub struct Info {
     pub status: String,
     pub reference: String,
     pub file: String,
+    /// A chunk's span: pages or episodes `from..=to` of its parent.
+    pub span: Option<(u32, u32)>,
+    pub overview: String,
+    pub feelings: Vec<String>,
 }
 
 impl Info {
@@ -76,13 +72,20 @@ impl Info {
             status: u.tend_status.clone().unwrap_or_default(),
             reference: u.tend_ref.clone().unwrap_or_default(),
             file: u.tend_file.clone().unwrap_or_default(),
+            span: match (whole(u.tend_from), whole(u.tend_to)) {
+                (Some(f), Some(t)) => Some((f, t)),
+                _ => None,
+            },
+            overview: u.overview.clone().unwrap_or_default(),
+            feelings: split_feelings(u.feelings.as_deref().unwrap_or_default()),
         }
     }
 
     /// Inbox notes and list items are wanted some day, not planned work: they stay off the plan
-    /// and the items list, and show in the Inbox and Lists panes instead.
-    pub fn on_plan(&self) -> bool {
-        !matches!(self.stage, Some(Stage::Inbox | Stage::List))
+    /// and the items list, and show in the Inbox and Lists panes instead. One you've put on a
+    /// day (`x` then `p`) is planned, so it shows on that day without being promoted.
+    pub fn on_plan(&self, scheduled: bool) -> bool {
+        scheduled || !matches!(self.stage, Some(Stage::Inbox | Stage::List))
     }
 
     pub fn is_tend(&self) -> bool {
@@ -98,6 +101,16 @@ impl Info {
             (None, _) => String::new(),
         }
     }
+}
+
+/// A whole, non-negative number from a numeric UDA.
+fn whole(n: Option<f64>) -> Option<u32> {
+    n.filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as u32)
+}
+
+/// `moved, tense` (as stored) as its feelings, trimmed, empty ones dropped.
+pub fn split_feelings(s: &str) -> Vec<String> {
+    s.split(',').map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()
 }
 
 /// The registry, or an empty one and why. Never fails: a missing registry only empties the
@@ -251,14 +264,30 @@ mod tests {
 
     #[test]
     fn overrides_match_the_tend_crate() {
-        assert_eq!(OVERRIDES, tend::uda::rc_overrides().iter().map(String::as_str).collect::<Vec<_>>().as_slice());
+        assert_eq!(*OVERRIDES, tend::uda::rc_overrides());
+        assert!(OVERRIDES.contains(&"rc.uda.tend_to.type=numeric".to_string()));
     }
 
     #[test]
     fn inbox_and_list_stay_off_the_plan() {
         let info = |stage: &str| Info::from_uda(&Uda { tend_stage: Some(stage.into()), ..Uda::default() });
-        assert!(!info("inbox").on_plan() && !info("list").on_plan());
-        assert!(info("task").on_plan() && Info::default().on_plan());
+        assert!(!info("inbox").on_plan(false) && !info("list").on_plan(false));
+        assert!(info("task").on_plan(false) && Info::default().on_plan(false));
+        // Put on a day, a list item is planned.
+        assert!(info("list").on_plan(true));
+    }
+
+    #[test]
+    fn chunk_spans_and_feelings_read_from_the_udas() {
+        let i = Info::from_uda(&Uda {
+            tend_from: Some(101.0),
+            tend_to: Some(200.0),
+            feelings: Some("moved, tense,,".into()),
+            ..Uda::default()
+        });
+        assert_eq!(i.span, Some((101, 200)));
+        assert_eq!(i.feelings, ["moved", "tense"]);
+        assert_eq!(Info::from_uda(&Uda { tend_from: Some(1.5), tend_to: Some(3.0), ..Uda::default() }).span, None);
     }
 
     #[test]

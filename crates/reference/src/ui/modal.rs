@@ -39,6 +39,13 @@ pub enum Modal {
         options: Vec<(Option<String>, String)>,
         index: usize,
     },
+    /// How a chunk or entry made you feel, before `d` finishes it: any of `[media] feelings`.
+    Feelings {
+        key: String,
+        finishing: crate::app::Finishing,
+        chosen: Vec<bool>,
+        index: usize,
+    },
     /// The parent of task `from` (or `from` itself, when it has none), keyed by URL.
     Parent {
         item: String,
@@ -60,6 +67,10 @@ pub enum InputPurpose {
     Link,
     /// A note for the inbox.
     Jot,
+    /// Pages or episodes per chunk, for `b` on a book or series.
+    Split,
+    /// A note on a finished chunk; empty finishes it without one.
+    ChunkNote,
 }
 
 impl Modal {
@@ -71,6 +82,27 @@ impl Modal {
     pub fn handle(self, key: KeyEvent, state: &mut AppState) -> (Option<Modal>, Option<Command>) {
         match self {
             Modal::Help => (None, None),
+            Modal::Feelings { key: item, finishing, mut chosen, index } => {
+                let len = chosen.len();
+                let stay = |chosen, index| Some(Modal::Feelings { key: item.clone(), finishing: finishing.clone(), chosen, index });
+                match (key.code, state.keys.action(&key)) {
+                    (KeyCode::Char(' '), _) if len > 0 => {
+                        chosen[index] = !chosen[index];
+                        (stay(chosen, index), None)
+                    }
+                    (_, Some(Action::Down)) if len > 0 => (stay(chosen, (index + 1) % len), None),
+                    (_, Some(Action::Up)) if len > 0 => (stay(chosen, (index + len - 1) % len), None),
+                    (KeyCode::Enter, _) => {
+                        let picked = state.feelings.iter().zip(&chosen).filter(|(_, c)| **c).map(|(f, _)| f.clone()).collect();
+                        (None, Some(Command::FeelingsPicked(item, finishing, picked)))
+                    }
+                    (KeyCode::Esc, _) | (_, Some(Action::Quit)) => {
+                        state.notify("Left open", false);
+                        (None, None)
+                    }
+                    _ => (stay(chosen, index), None),
+                }
+            }
             Modal::TypePicker { key: item, options, index } => {
                 let len = options.len();
                 match (key.code, state.keys.action(&key)) {
@@ -134,6 +166,9 @@ impl Modal {
                         if purpose == InputPurpose::Filter {
                             state.set_filter(String::new());
                         }
+                        if purpose == InputPurpose::ChunkNote && state.pending_feelings.take().is_some() {
+                            state.notify("Left open", false);
+                        }
                         return (None, None);
                     }
                     KeyCode::Enter => return (None, submit(purpose, buffer.trim())),
@@ -174,6 +209,19 @@ impl Modal {
                         format!(" Link {what} to: a URL, then a title if you like ")
                     }
                     InputPurpose::Jot => " Jot into the inbox (triage it later with m) ".to_string(),
+                    InputPurpose::Split => state
+                        .selected_row()
+                        .and_then(|r| crate::app::split_prompt(state, &r.item))
+                        .and_then(Result::ok)
+                        .unwrap_or_else(|| " Split into chunks of how many? ".into()),
+                    InputPurpose::ChunkNote => {
+                        let title = state
+                            .pending_feelings
+                            .as_ref()
+                            .and_then(|(k, _)| state.rows.iter().find(|r| r.item.key() == k))
+                            .map_or("it", |r| r.item.title.as_str());
+                        format!(" A note on {title}? Enter saves (empty skips), Esc keeps it open ")
+                    }
                     InputPurpose::Estimate => {
                         let default = format_estimate(state.plan.default_estimate());
                         let now = state
@@ -206,6 +254,36 @@ impl Modal {
                         Block::bordered()
                             .title(" Confirm ")
                             .border_style(theme::warn()),
+                    ),
+                    rect,
+                );
+            }
+            Modal::Feelings { key, chosen, index, .. } => {
+                let title = state.rows.iter().find(|r| r.item.key() == key).map_or("it", |r| r.item.title.as_str());
+
+                let mut lines: Vec<Line> = state
+                    .feelings
+                    .iter()
+                    .zip(chosen)
+                    .enumerate()
+                    .map(|(i, (f, on))| {
+                        let mark = if *on { "[x] " } else { "[ ] " };
+                        let style = if i == *index { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                        Line::styled(format!("{mark}{f}"), style)
+                    })
+                    .collect();
+                if lines.is_empty() {
+                    lines.push(Line::styled("No feelings in [media] feelings – Enter goes on", theme::dim()));
+                }
+                lines.push(Line::default());
+                lines.push(Line::styled("Space picks · Enter saves (none is fine) · Esc keeps it open", theme::dim()));
+                let rect = centered(area, 64, lines.len() as u16 + 2);
+                frame.render_widget(Clear, rect);
+                frame.render_widget(
+                    Paragraph::new(lines).block(
+                        Block::bordered()
+                            .title(format!(" How did {title} make you feel? "))
+                            .border_style(theme::focus()),
                     ),
                     rect,
                 );
@@ -309,6 +387,7 @@ fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
         // Empty is meaningful for these: unschedule, back to the default estimate.
         InputPurpose::Schedule => return Some(Command::ScheduleTo(text.to_string())),
         InputPurpose::Estimate => return Some(Command::SetEstimate(text.to_string())),
+        InputPurpose::ChunkNote => return Some(Command::ChunkNote(text.to_string())),
         _ if text.is_empty() => return None,
         _ => {}
     }
@@ -317,7 +396,8 @@ fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
         InputPurpose::ReviewUntil => Some(Command::ReviewUntil(text.to_string())),
         InputPurpose::Link => Some(Command::SaveLink(text.to_string())),
         InputPurpose::Jot => Some(Command::JotSave(text.to_string())),
-        InputPurpose::Filter | InputPurpose::Schedule | InputPurpose::Estimate => None,
+        InputPurpose::Split => Some(Command::SplitBy(text.to_string())),
+        InputPurpose::Filter | InputPurpose::Schedule | InputPurpose::Estimate | InputPurpose::ChunkNote => None,
     }
 }
 

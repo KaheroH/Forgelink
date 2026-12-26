@@ -122,6 +122,8 @@ The `[id]` marks an existing chunk, and new lines have none. `~` is the estimate
 
 Deleting a line deletes that chunk. The status bar counts them and the log has each `task <uuid> delete`, and since Taskwarrior only marks a task deleted, `task <uuid> modify status:pending` brings it back.
 
+`x` grabs the selected row (or puts it back) in any pane that lists rows, the Lists and items panes included, and `V` starts a range: move the cursor, then `x` grabs every row between. A strip above the footer names what's held. `p` drops it on the plan's day (after the cursor, in the day pane), and with nothing held `p` moves the selection by itself. Esc cancels a range, then lets go of what's held, before it clears filters.
+
 `L` links the selected task to documentation, or anything else worth having to hand: type the URL, then a title if you like. The link is saved as a Taskwarrior annotation, `link: <url> <title>`, so `task annotate <id> -- "link: https://… Title"` adds one from the command line too. Ordinary notes that merely contain a URL aren't links. Links show in the detail pane, and in the popup Enter opens on a plan task, where `1`–`9` open them.
 
 A GitHub issue's sub-issues are its chunks too. Each listed issue with any has them fetched, open and closed, assigned to me or not. They fold and count like chunk tasks, and a closed one is done on the day it closed. Putting a sub-issue on a day gives it a chunk task of its own, under the sub-issue.
@@ -140,7 +142,9 @@ Tasks outside coding live in Taskwarrior under `life.<area>.<slug>` projects: `l
 
 Some areas carry fields of their own, stored as UDAs and edited with `f` in `$EDITOR`, one `key: value` per line (an empty value clears it):
 
-- reading: `author`, `pages_total`, `page`, shown as `p. 142/412`
+- reading: `author`, `pages_total`, `page`, `released`, `venue`, `doi`, shown as `p. 142/412`
+- watching: `released`, `runtime` (minutes), `director`, `genres`, `episodes_total`, `episode`, shown as `ep. 6/19`, or `1995 · 170 min` for a film
+- listening: `artist`, `released`, `tracks`, `genres`, shown as `Radiohead · 2007`
 - painting: `medium`, `size`, `reference`, shown as `oil · 40×50`
 - writing: `note` (a path in the vault), `words_target`, and `words`, shown as `1,240/3,000 w`
 
@@ -183,7 +187,38 @@ forgelink is tend's front end (https://github.com/KaheroH/tend). Four panes read
 - `directory`: every app in `~/.config/tend/registry.toml`, with its host, its units' health, and its types' counts.
 - `app`: the selected app's units (state, next and last run), its types and their commands. `l` opens the app, through `ssh -t <host>` when it runs elsewhere, and forgelink takes the terminal back when it exits.
 
-Items on the `inbox` or `list` stage stay off the plan until they're promoted. The detail pane shows a tend item's type, stage, action state, status, ref and file. A layout with both:
+Items on the `inbox` or `list` stage stay off the plan until they're promoted or dropped on a day (`x`, then `p`). The rows show the fields the action stored in short (`p. 142/604`, `ep. 6/19`, `1995 · 170 min`). The detail pane shows a tend item's type, stage, action state, status, ref and file, its fields, the overview, the span a chunk covers and what you felt.
+
+### Tracking what you watch, hear and read
+
+`b` on a book, paper or series (a type with `split` in the registry) asks how many pages or episodes per chunk, then replaces its open chunks with ones covering what's left, one a day from today: `Dune: pp. 143–292` today, `pp. 293–442` tomorrow, and so on. What's left starts after `page` or `episode` and ends at `pages_total` or `episodes_total`, so the total has to be set first (the action usually does, or `f`).
+
+`d` on a chunk asks how it made you feel (any of `[media] feelings`, Space to pick, Enter with none is fine), then for a one-line note. The feelings go in the chunk's `feelings` UDA, the note is an annotation, and the entry's `page` or `episode` moves up to the chunk's last, never down. `d` on the entry itself (a film, an album, a finished book) asks for feelings, then a review in `$EDITOR`: empty finishes it without one, and exiting with an error (`:cq`) keeps it open. Esc at either prompt keeps it open.
+
+```toml
+[media]
+feelings = ["moved", "joyful", "comforted", "inspired", "curious", "amused", "tense",
+            "unsettled", "melancholy", "angry", "bored", "drained"]
+```
+
+Two panes read what that leaves behind:
+
+- `diary`: every finished entry and chunk, newest first, by month: the day, type, title, feelings and the first line of the note.
+- `stats`: the same by month: finished entries by type, pages and episodes (a chunk counts its span; an entry finished without chunks counts its total, less what its chunks covered), hours watched (films' runtime, and episodes × the series' runtime), and the three feelings logged most. It has no cursor: the month of whatever is selected is highlighted.
+
+A layout with both, reading from the month to the entry:
+
+```toml
+[[view]]
+name = "Diary"
+layout = { split = "row", children = [
+  { pane = "stats", weight = 2 },
+  { pane = "diary", weight = 3 },
+  { pane = "detail", weight = 2 },
+] }
+```
+
+A layout with the lists and the directory:
 
 ```toml
 [[view]]
@@ -200,7 +235,7 @@ layout = { split = "row", children = [{ pane = "directory", weight = 2 }, { pane
 
 ## Small screens and phones
 
-Below `[ui] compact_below` columns (100 by default), a view shows one pane at a time, full size, with its place and the next pane in the corner (`1/3 · Tab Detail`). `Tab` and the `C-h C-n C-e C-i` focus keys move between panes as if the screen were wide. Below 80 columns the items list drops its chunks and next-step columns, which stay in the detail pane.
+Below `[ui] compact_below` columns (100 by default), a view shows one pane at a time, full size, with its place and the next pane in the corner (`1/3 · Tab Detail`). `Tab` and the `C-h C-n C-e C-i` focus keys move between panes as if the screen were wide. Below 80 columns the items list drops its chunks column, which stays in the detail pane.
 
 On my machines the rest is NixOS config (`KaheroH/nixos`):
 
@@ -239,7 +274,7 @@ A / M    approve / merge (asks first)              d     mark task done
 /        filter                                    r     refresh
 < / >    sort by previous / next key               =     invert the sort
 T        group by type (MRs, issues, tasks), keeping the sort within groups
-_        show/hide column headers                  Esc   clear filter and epic
+_        show/hide column headers                  Esc   cancel a range, let go, or clear filters
 R        reviewed: hide until tomorrow (3R three days, 0R pick a date)
 W        show waiting and reviewed items           C     list or fold chunks
 Space    (forges, areas) hide a forge's or area's items
@@ -247,9 +282,11 @@ Enter    (epics, areas) narrow items to the epic or area
 f        edit the task's area fields in $EDITOR
 t        plan today                                 h / i  (week, day) previous / next day
 H / I    move a day earlier / later                 N / E  reorder down / up
-x        grab (several)                             p     drop after the cursor, or on the day
+x        grab (several, any pane)                   p     drop after the cursor, or on the day
+V        start a range; x then grabs all of it      p     with nothing held, moves the selection
 @        schedule by date (empty unschedules)       ~     set the estimate
-b        break down in $EDITOR                      D     delete a chunk (asks first)
+b        break down in $EDITOR, or split a book or series by pages or episodes
+D        delete a chunk (asks first)
 P        plan sub-issues on their Project start date (on an issue: all of them)
 L        link the task to docs (URL, then title)
 w        jot into the tend inbox                   m     triage the selected note

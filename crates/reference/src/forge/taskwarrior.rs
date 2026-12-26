@@ -122,8 +122,22 @@ pub fn task_item(task: Task) -> WorkItem {
                 .collect(),
             fields,
             tend: crate::tendlink::Info::from_uda(&task.tend),
+            closing_note: closing_note(&task),
         },
     }
+}
+
+/// The newest annotation made within two minutes of the task's end, leaving out links and the
+/// dispatcher's own `tend …` lines: the note `d` saves just before `task done`.
+fn closing_note(task: &Task) -> Option<String> {
+    let end = parse_stamp(task.end.as_deref()?).ok()?;
+    let from = end - chrono::Duration::minutes(2);
+    task.annotations
+        .iter()
+        .filter(|a| Link::from_annotation(&a.description).is_none() && !a.description.starts_with("tend "))
+        .filter(|a| parse_stamp(&a.entry).is_ok_and(|t| t >= from))
+        .last()
+        .map(|a| a.description.clone())
 }
 
 #[async_trait]

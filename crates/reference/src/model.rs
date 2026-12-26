@@ -190,6 +190,9 @@ pub struct Planning {
     pub fields: crate::fields::AreaData,
     /// Where it stands in tend: inbox, list item or task, its type and its action's state.
     pub tend: crate::tendlink::Info,
+    /// For a finished task: the note written as it was finished (an annotation made within two
+    /// minutes of its end), which the Diary shows next to it.
+    pub closing_note: Option<String>,
 }
 
 /// A link saved on a task, kept as a Taskwarrior annotation `link: <url> <title>`. The prefix
@@ -238,6 +241,12 @@ impl WorkItem {
     /// The URL is the identity of an item: it is unique across forges and stable across fetches.
     pub fn key(&self) -> &str {
         &self.url
+    }
+
+    /// Whether it belongs on the plan and the items list: not an inbox note or list item,
+    /// unless it's been put on a day. See `tendlink::Info::on_plan`.
+    pub fn on_plan(&self) -> bool {
+        self.planning.tend.on_plan(self.planning.scheduled.is_some())
     }
 
     /// The area of my life this belongs to: `reading` for `life.reading.dune`, `coding` for

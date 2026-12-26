@@ -145,7 +145,7 @@ impl<'a> Plan<'a> {
         for row in rows {
             let item = &row.item;
             // Inbox notes and list items aren't planned work; see `tendlink`.
-            if !item.planning.tend.on_plan() {
+            if !item.on_plan() {
                 continue;
             }
             if let Some(day) = item.planning.completed {

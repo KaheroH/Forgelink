@@ -376,7 +376,7 @@ impl Taskwarrior {
         crate::trace::tag(&mut cmd);
         cmd.args(OVERRIDES)
             .args(crate::fields::Uda::OVERRIDES)
-            .args(crate::tendlink::OVERRIDES)
+            .args(crate::tendlink::OVERRIDES.iter())
             .args(args)
             .kill_on_drop(true);
         cmd.stdin(if stdin.is_some() {
@@ -446,7 +446,8 @@ impl Taskwarrior {
     }
 
     /// Plain tasks finished on or after `since`, to show as done on the plan, plus every
-    /// finished chunk however old, so an issue's `3/5 chunks` counts all of them.
+    /// finished chunk however old, so an issue's `3/5 chunks` counts all of them, and every
+    /// finished tend list entry (`tend_stage` set), which the Diary and Stats go back through.
     pub async fn completed_since(&self, since: NaiveDate) -> Result<Vec<Task>> {
         let after = format!("end.after:{since}");
         self.export(&[
@@ -456,6 +457,8 @@ impl Taskwarrior {
             &after,
             "or",
             "forgeparent.any:",
+            "or",
+            "tend_stage.any:",
             ")",
         ])
         .await
@@ -559,6 +562,36 @@ impl Taskwarrior {
             estimate: new.estimate.map(iso_duration),
             planorder: new.order,
             forgeparent: new.parent.clone(),
+            ..Task::default()
+        };
+        let json = serde_json::to_string(&task)?;
+        self.journaled(
+            task.uuid,
+            true,
+            self.run(&["import", "-"], Some(json.as_bytes())),
+        )
+        .await?;
+        Ok(task.uuid)
+    }
+
+    /// A chunk of a media entry covering `from..=to` (pages or episodes), in one import, so
+    /// undo sees one created task.
+    pub async fn create_span(&self, new: &NewTask, from: u32, to: u32) -> Result<Uuid> {
+        let task = Task {
+            uuid: Uuid::new_v4(),
+            description: new.description.clone(),
+            status: "pending".into(),
+            project: new.project.clone(),
+            tags: vec![self.tag.clone()],
+            scheduled: new.scheduled.map(day_stamp),
+            estimate: new.estimate.map(iso_duration),
+            planorder: new.order,
+            forgeparent: new.parent.clone(),
+            tend: crate::tendlink::Uda {
+                tend_from: Some(from.into()),
+                tend_to: Some(to.into()),
+                ..Default::default()
+            },
             ..Task::default()
         };
         let json = serde_json::to_string(&task)?;

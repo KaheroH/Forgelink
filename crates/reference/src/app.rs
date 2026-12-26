@@ -8,6 +8,8 @@
 //! the same trace ID as the key that started it.
 
 mod lists;
+mod media;
+pub use media::{Finishing, finishing, split_of, split_prompt};
 mod planning;
 mod words;
 
@@ -140,6 +142,13 @@ pub struct AppState {
     pub keys: Keymap,
     /// Keys of tasks picked up to be dropped on a day together, in the order they were grabbed.
     pub grabbed: Vec<String>,
+    /// Where `V` started a range: the key selected then. `x` grabs every row from there to the
+    /// selection, in the focused pane's order.
+    pub visual: Option<String>,
+    /// `[media] feelings`: what `d` offers on a finished chunk or entry.
+    pub feelings: Vec<String>,
+    /// Feelings picked for a chunk, waiting for its note: `(chunk key, feelings)`.
+    pub pending_feelings: Option<(String, Vec<String>)>,
     /// The day the plan panes show.
     pub plan_day: NaiveDate,
     /// tend's apps and task types, from `~/.config/tend/registry.toml`.
@@ -204,7 +213,7 @@ impl AppState {
     pub fn shown_rows(&self) -> impl Iterator<Item = &Row> {
         self.rows
             .iter()
-            .filter(|r| r.item.planning.tend.on_plan())
+            .filter(|r| r.item.on_plan())
             .filter(|r| !self.forge_hidden(&r.item.forge))
             .filter(|r| !self.area_hidden(r.item.area()))
     }
@@ -644,6 +653,9 @@ impl App {
             plan: cfg.plan.clone(),
             keys,
             grabbed: vec![],
+            visual: None,
+            feelings: cfg.media.feelings.clone(),
+            pending_feelings: None,
             plan_day: Local::now().date_naive(),
             registry,
             registry_error,

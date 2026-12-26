@@ -21,6 +21,10 @@ pub struct Items {
 }
 
 impl Pane for Items {
+    fn order(&self, state: &AppState) -> Vec<String> {
+        state.visible().iter().map(|r| r.item.key().to_string()).collect()
+    }
+
     fn title(&self, state: &AppState) -> String {
         let shown = state.visible().len();
         let mut title = match state.filter.as_str() {
@@ -146,10 +150,18 @@ impl Pane for Items {
         }
 
         let today = chrono::Local::now().date_naive();
+        // A `V` range: the visible rows between its anchor and the selection.
+        let at = |k: Option<&str>| k.and_then(|k| visible.iter().position(|r| r.item.key() == k));
+        let range = match (at(state.visual.as_deref()), at(state.selected.as_deref())) {
+            (Some(a), Some(b)) => Some(a.min(b)..=a.max(b)),
+            _ => None,
+        };
         let rows = visible
             .iter()
             .zip(&area_progress)
-            .map(|(row, area_progress)| {
+            .enumerate()
+            .map(|(i, (row, area_progress))| {
+                let in_range = range.as_ref().is_some_and(|r| r.contains(&i));
                 let item = &row.item;
                 let marker = if state.is_tracking(item) {
                     Span::styled("⏱", theme::tracking())
@@ -192,7 +204,8 @@ impl Pane for Items {
                 if show_updated {
                     cells.push(Cell::from(Span::styled(ago(item.updated_at), theme::dim())));
                 }
-                TableRow::new(cells)
+                let row = TableRow::new(cells);
+                if in_range { row.style(theme::range()) } else { row }
             });
 
         let selected = state

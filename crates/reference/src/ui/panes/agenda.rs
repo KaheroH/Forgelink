@@ -57,6 +57,10 @@ fn listing(state: &AppState) -> (Listing, Vec<NaiveDate>) {
 }
 
 impl Pane for Agenda {
+    fn order(&self, state: &AppState) -> Vec<String> {
+        listing(state).0.order()
+    }
+
     fn title(&self, _state: &AppState) -> String {
         "Coming up".into()
     }

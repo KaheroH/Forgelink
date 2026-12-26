@@ -424,6 +424,30 @@ impl App {
         }
     }
 
+    /// `x` after `V`: hold every row from `anchor` to the selection in `order` (the focused
+    /// pane's rows, top to bottom), adding to what's already held.
+    pub fn grab_range(&mut self, anchor: &str, order: &[String]) {
+        let at = |k: &str| order.iter().position(|o| o == k);
+        let (Some(a), Some(b)) = (at(anchor), self.state.selected.as_deref().and_then(at)) else {
+            debug!(order = order.len(), "range ends aren't both in the focused pane, so nothing grabbed");
+            return self.state.notify("The range has to start and end in this pane", true);
+        };
+        let (a, b) = (a.min(b), a.max(b));
+        let mut added = 0;
+        for key in &order[a..=b] {
+            if !self.state.grabbed.contains(key) {
+                self.state.grabbed.push(key.clone());
+                added += 1;
+            }
+        }
+        let drop = self.state.keys.label(crate::keys::Action::Drop);
+        debug!(added, held = self.state.grabbed.len(), "range grabbed");
+        self.state.notify(
+            format!("Holding {} ({added} from the range) – {drop} drops them on a day", plural(self.state.grabbed.len(), "item")),
+            false,
+        );
+    }
+
     /// Step the plan panes' day. Weekends are skipped unless something is planned or was done on
     /// them, the same rule the week strip uses.
     pub fn move_plan_day(&mut self, to: DayMove) {
@@ -451,15 +475,19 @@ impl App {
     }
 
     /// Put everything held on `day` at `at`, in the order it was picked up.
+    /// With nothing held, the selection moves by itself, so a one-off move needs no grab.
     pub fn drop_grabbed(&mut self, day: NaiveDate, at: Option<usize>) {
-        if self.state.grabbed.is_empty() {
-            self.state.notify(
-                "Nothing held – grab tasks first, then drop them on a day",
-                true,
-            );
-            return;
-        }
-        let keys = std::mem::take(&mut self.state.grabbed);
+        let keys = if self.state.grabbed.is_empty() {
+            match self.state.selected.clone() {
+                Some(key) => {
+                    debug!(%key, "nothing held, so the selection is dropped by itself");
+                    vec![key]
+                }
+                None => return self.state.notify("Nothing held or selected", true),
+            }
+        } else {
+            std::mem::take(&mut self.state.grabbed)
+        };
         self.move_to(&keys, Some(day), at);
     }
 

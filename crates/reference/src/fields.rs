@@ -48,6 +48,27 @@ const READING: &[Key] = &[
     text("author", "author"),
     count("pages_total", "pages"),
     count("page", "page"),
+    count("released", "released"),
+    text("venue", "venue"),
+    text("doi", "doi"),
+];
+
+/// Films, series and anime. tend's arrtui action fills these in from Radarr and Sonarr.
+const WATCHING: &[Key] = &[
+    count("released", "released"),
+    count("runtime", "minutes"),
+    text("director", "director"),
+    text("genres", "genres"),
+    count("episodes_total", "episodes"),
+    count("episode", "episode"),
+];
+
+/// Albums and artists, from Lidarr.
+const LISTENING: &[Key] = &[
+    text("artist", "artist"),
+    count("released", "released"),
+    count("tracks", "tracks"),
+    text("genres", "genres"),
 ];
 const PAINTING: &[Key] = &[
     text("medium", "medium"),
@@ -64,6 +85,8 @@ const WRITING: &[Key] = &[
 pub fn keys(area: &str) -> &'static [Key] {
     match area {
         "reading" => READING,
+        "watching" => WATCHING,
+        "listening" => LISTENING,
         "painting" => PAINTING,
         "writing" => WRITING,
         _ => &[],
@@ -93,6 +116,26 @@ pub struct Uda {
     pub words: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words_target: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doi: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub director: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genres: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episodes_total: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracks: Option<f64>,
 }
 
 impl Uda {
@@ -117,6 +160,16 @@ impl Uda {
             "note" => self.note.clone(),
             "words" => number(&self.words),
             "words_target" => number(&self.words_target),
+            "released" => number(&self.released),
+            "venue" => self.venue.clone(),
+            "doi" => self.doi.clone(),
+            "runtime" => number(&self.runtime),
+            "director" => self.director.clone(),
+            "genres" => self.genres.clone(),
+            "episodes_total" => number(&self.episodes_total),
+            "episode" => number(&self.episode),
+            "artist" => self.artist.clone(),
+            "tracks" => number(&self.tracks),
             _ => None,
         }
     }
@@ -155,6 +208,24 @@ pub enum AreaData {
         author: Option<String>,
         page: Option<u32>,
         pages_total: Option<u32>,
+        year: Option<u32>,
+        venue: Option<String>,
+        doi: Option<String>,
+    },
+    Watching {
+        year: Option<u32>,
+        /// Minutes: the film, or one episode.
+        runtime: Option<u32>,
+        director: Option<String>,
+        genres: Option<String>,
+        episode: Option<u32>,
+        episodes_total: Option<u32>,
+    },
+    Listening {
+        artist: Option<String>,
+        year: Option<u32>,
+        tracks: Option<u32>,
+        genres: Option<String>,
     },
     Painting {
         medium: Option<String>,
@@ -206,6 +277,23 @@ impl AreaData {
                 author: s("author"),
                 page: n("page"),
                 pages_total: n("pages_total"),
+                year: n("released"),
+                venue: s("venue"),
+                doi: s("doi"),
+            },
+            "watching" => AreaData::Watching {
+                year: n("released"),
+                runtime: n("runtime"),
+                director: s("director"),
+                genres: s("genres"),
+                episode: n("episode"),
+                episodes_total: n("episodes_total"),
+            },
+            "listening" => AreaData::Listening {
+                artist: s("artist"),
+                year: n("released"),
+                tracks: n("tracks"),
+                genres: s("genres"),
             },
             "painting" => AreaData::Painting {
                 medium: s("medium"),
@@ -234,6 +322,19 @@ impl AreaData {
             (AreaData::Reading { author, .. }, "author") => author.clone(),
             (AreaData::Reading { page, .. }, "page") => n(page),
             (AreaData::Reading { pages_total, .. }, "pages_total") => n(pages_total),
+            (AreaData::Reading { year, .. }, "released") => n(year),
+            (AreaData::Reading { venue, .. }, "venue") => venue.clone(),
+            (AreaData::Reading { doi, .. }, "doi") => doi.clone(),
+            (AreaData::Watching { year, .. }, "released") => n(year),
+            (AreaData::Watching { runtime, .. }, "runtime") => n(runtime),
+            (AreaData::Watching { director, .. }, "director") => director.clone(),
+            (AreaData::Watching { genres, .. }, "genres") => genres.clone(),
+            (AreaData::Watching { episode, .. }, "episode") => n(episode),
+            (AreaData::Watching { episodes_total, .. }, "episodes_total") => n(episodes_total),
+            (AreaData::Listening { artist, .. }, "artist") => artist.clone(),
+            (AreaData::Listening { year, .. }, "released") => n(year),
+            (AreaData::Listening { tracks, .. }, "tracks") => n(tracks),
+            (AreaData::Listening { genres, .. }, "genres") => genres.clone(),
             (AreaData::Painting { medium, .. }, "medium") => medium.clone(),
             (AreaData::Painting { size, .. }, "size") => size.clone(),
             (AreaData::Painting { reference, .. }, "reference") => reference.clone(),
@@ -255,6 +356,18 @@ impl AreaData {
                 (Some(p), None) => Some(format!("p. {p}")),
                 (p, Some(t)) => Some(format!("p. {}/{t}", p.unwrap_or(0))),
             },
+            AreaData::Watching { year, runtime, episode, episodes_total, .. } => match (episode, episodes_total) {
+                (e, Some(t)) => Some(format!("ep. {}/{t}", e.unwrap_or(0))),
+                (Some(e), None) => Some(format!("ep. {e}")),
+                (None, None) => {
+                    let parts: Vec<String> = [year.map(|y| y.to_string()), runtime.map(|m| format!("{m} min"))].into_iter().flatten().collect();
+                    (!parts.is_empty()).then(|| parts.join(" · "))
+                }
+            },
+            AreaData::Listening { artist, year, .. } => {
+                let parts: Vec<String> = [artist.clone(), year.map(|y| y.to_string())].into_iter().flatten().collect();
+                (!parts.is_empty()).then(|| parts.join(" · "))
+            }
             AreaData::Painting { medium, size, .. } => {
                 let size = size.as_deref().map(times);
                 match (medium.as_deref(), size) {
@@ -458,7 +571,28 @@ mod tests {
             author: None,
             page,
             pages_total: total,
+            year: None,
+            venue: None,
+            doi: None,
         }
+    }
+
+    #[test]
+    fn watching_and_listening_show_episodes_or_facts() {
+        let (w, _) = AreaData::from_values("watching", |k| match k {
+            "released" => Some("1995".into()),
+            "runtime" => Some("170".into()),
+            _ => None,
+        });
+        assert_eq!(w.progress().as_deref(), Some("1995 · 170 min"));
+        let (s, _) = AreaData::from_values("watching", |k| match k {
+            "episode" => Some("3".into()),
+            "episodes_total" => Some("10".into()),
+            _ => None,
+        });
+        assert_eq!(s.progress().as_deref(), Some("ep. 3/10"));
+        let (l, _) = AreaData::from_values("listening", |k| (k == "artist").then(|| "Radiohead".into()));
+        assert_eq!(l.progress().as_deref(), Some("Radiohead"));
     }
 
     #[test]
@@ -505,7 +639,10 @@ mod tests {
             AreaData::Reading {
                 author: Some("Frank Herbert".into()),
                 page: None,
-                pages_total: Some(412)
+                pages_total: Some(412),
+                year: None,
+                venue: None,
+                doi: None,
             }
         );
         assert_eq!(
@@ -524,6 +661,9 @@ mod tests {
             author: Some("Frank Herbert".into()),
             page: Some(12),
             pages_total: Some(412),
+            year: None,
+            venue: None,
+            doi: None,
         };
         let text = editor_text("Dune", "reading", &current);
         assert_eq!(parse("reading", &current, &text), Ok(vec![]));
@@ -541,7 +681,10 @@ mod tests {
             AreaData::Reading {
                 author: None,
                 page: Some(142),
-                pages_total: Some(412)
+                pages_total: Some(412),
+                year: None,
+                venue: None,
+                doi: None,
             }
         );
     }

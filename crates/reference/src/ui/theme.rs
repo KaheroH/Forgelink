@@ -28,6 +28,10 @@ pub fn bad() -> Style {
 pub fn accent() -> Style {
     Style::new().fg(pal::info())
 }
+/// Rows inside a `V` range.
+pub fn range() -> Style {
+    Style::new().bg(pal::selection())
+}
 pub fn tracking() -> Style {
     Style::new().fg(pal::ok()).add_modifier(Modifier::BOLD)
 }

@@ -68,6 +68,10 @@ fn listing(state: &AppState) -> Listing {
 }
 
 impl Pane for Day {
+    fn order(&self, state: &AppState) -> Vec<String> {
+        listing(state).order()
+    }
+
     fn title(&self, state: &AppState) -> String {
         let date = state.plan_day;
         let summary = plan(state).summary(date);

@@ -105,7 +105,11 @@ const HELP: &[(&[Action], &str)] = &[
     ),
     (
         &[Action::Grab, Action::Drop],
-        "plan: pick up or put back / drop after the cursor",
+        "pick up or put back (any pane) / drop on the day; with nothing held, p moves the selection",
+    ),
+    (
+        &[Action::Visual],
+        "start a range: move, then x grabs every row in it; Esc cancels",
     ),
     (
         &[Action::ScheduleAt],
@@ -114,7 +118,7 @@ const HELP: &[(&[Action], &str)] = &[
     (&[Action::Estimate], "plan: set the estimate (2h, 90m)"),
     (
         &[Action::BreakDown],
-        "plan: break the item into chunks ($EDITOR)",
+        "break the item into chunks ($EDITOR); on a book or series, split what's left a day apart",
     ),
     (
         &[Action::EditFields],
@@ -222,6 +226,7 @@ pub fn global(action: Action) -> Option<Command> {
         Action::MoveDown => Command::Reorder(1),
         Action::MoveUp => Command::Reorder(-1),
         Action::Grab => Command::Grab,
+        Action::Visual => Command::Visual,
         Action::Drop => Command::Drop {
             day: None,
             at: None,

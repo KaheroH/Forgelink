@@ -101,6 +101,8 @@ pub enum Action {
     Launch,
     /// Jot a note into the inbox.
     Jot,
+    /// Start a range at the selection; `x` then grabs every row up to where the cursor is.
+    Visual,
 }
 
 impl Action {
@@ -185,6 +187,7 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::Retry, &["!"]),
     (Action::Launch, &["l"]),
     (Action::Jot, &["w"]),
+    (Action::Visual, &["V"]),
 ];
 
 /// One key, as the keymap compares them: Shift is folded into the character (`H`, not S-h),

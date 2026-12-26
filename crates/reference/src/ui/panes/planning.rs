@@ -40,6 +40,12 @@ pub struct Listing {
 }
 
 impl Listing {
+    /// The picks' keys in display order, each once (a row listed twice counts where it's first).
+    pub fn order(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.picks.iter().filter(|(_, k)| seen.insert(k.clone())).map(|(_, k)| k.clone()).collect()
+    }
+
     pub fn push(&mut self, line: Line<'static>) {
         self.lines.push(line);
     }
@@ -122,6 +128,16 @@ impl Cursor {
         state: &AppState,
     ) {
         if let Some(at) = self.sync(&listing.picks, state.selected.as_deref()) {
+            // A `V` range from its anchor to here, when both are in this listing.
+            if let Some(anchor) = state.visual.as_deref()
+                && let Some(from) = listing.picks.iter().position(|(_, k)| k == anchor)
+            {
+                let (a, b) = (from.min(at), from.max(at));
+                for (line, _) in listing.picks[a..=b].to_vec() {
+                    let l = std::mem::take(&mut listing.lines[line]);
+                    listing.lines[line] = l.patch_style(theme::range());
+                }
+            }
             let line = listing.picks[at].0;
             let highlighted = std::mem::take(&mut listing.lines[line]);
             listing.lines[line] =
