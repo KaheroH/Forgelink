@@ -121,6 +121,9 @@ fn lines(state: &AppState) -> Vec<Line<'static>> {
         if !t.action.is_empty() {
             out.push(Line::styled(format!("    runs {}", t.action.join(" ")), theme::dim()));
         }
+        if !t.lookup.is_empty() {
+            out.push(Line::styled(format!("    looks up {}", t.lookup.join(" ")), theme::dim()));
+        }
     }
     out
 }

@@ -186,11 +186,12 @@ impl Pane for Diary {
                 let listing = listing(state);
                 self.cursor.current(&listing, state).map(|key| Command::Relog(key.to_string())).or(Some(Command::Redraw))
             }
+            Action::LogAdHoc => Some(Command::LogAdHoc(self.cursor.current(&listing(state), state).map(str::to_string))),
             _ => self.cursor.handle(action, &listing(state), state),
         }
     }
 
     fn hints(&self) -> &'static [Hint] {
-        &[(&[Action::Down, Action::Up], "move"), (&[Action::Select], "entry"), (&[Action::Comment], "edit")]
+        &[(&[Action::Down, Action::Up], "move"), (&[Action::Select], "entry"), (&[Action::Comment], "edit"), (&[Action::LogAdHoc], "log")]
     }
 }

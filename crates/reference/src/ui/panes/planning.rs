@@ -133,7 +133,7 @@ impl Cursor {
                 && let Some(from) = listing.picks.iter().position(|(_, k)| k == anchor)
             {
                 let (a, b) = (from.min(at), from.max(at));
-                for (line, _) in listing.picks[a..=b].to_vec() {
+                for &(line, _) in &listing.picks[a..=b] {
                     let l = std::mem::take(&mut listing.lines[line]);
                     listing.lines[line] = l.patch_style(theme::range());
                 }

@@ -33,7 +33,7 @@ fn by_type(state: &AppState) -> BTreeMap<String, Vec<&Row>> {
         let t = &r.item.planning.tend;
         let Some(ty) = &t.ty else { continue };
         let listable = state.registry.types.get(ty).is_none_or(|d| d.is_listable());
-        if listable && matches!(t.stage, Some(Stage::List | Stage::Task)) {
+        if listable && matches!(t.stage, Some(Stage::List | Stage::Task | Stage::Logged)) {
             map.entry(ty.clone()).or_default().push(r);
         }
     }
@@ -138,7 +138,10 @@ impl Pane for Lists {
     }
 
     fn handle(&mut self, action: Action, state: &AppState) -> Option<Command> {
-        self.cursor.handle(action, &listing(state), state)
+        match action {
+            Action::LogAdHoc => Some(Command::LogAdHoc(self.cursor.current(&listing(state), state).map(str::to_string))),
+            _ => self.cursor.handle(action, &listing(state), state),
+        }
     }
 
     fn hints(&self) -> &'static [Hint] {
@@ -147,6 +150,7 @@ impl Pane for Lists {
             (&[Action::Retry], "retry"),
             (&[Action::BreakDown], "split"),
             (&[Action::MarkDone], "finish"),
+            (&[Action::LogAdHoc], "log"),
             (&[Action::Grab, Action::Drop], "grab/drop"),
             (&[Action::Visual], "range"),
         ]

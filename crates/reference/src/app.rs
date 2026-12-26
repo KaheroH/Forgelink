@@ -7,8 +7,10 @@
 //! Each job carries the span it was spawned in, so its result is handled, and logged, under
 //! the same trace ID as the key that started it.
 
+mod adhoc;
 mod lists;
 mod media;
+pub use adhoc::{AdHoc, LogPick, parse_new_reached, parse_progress, progress_prompt, progress_target, split_day};
 pub use media::{
     Finishing, Pending, finishing, fmt_minutes, reached_prompt, session_reached, split_note, split_of, split_prompt, time_left,
     unit_minutes,

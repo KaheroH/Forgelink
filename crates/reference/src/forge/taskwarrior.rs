@@ -143,8 +143,7 @@ pub fn closing_note_at(end: &str, notes: &[(&str, &str)]) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|(_, (_, text))| Link::from_annotation(text).is_none() && !text.starts_with("tend "))
-        .filter(|(_, (entry, _))| parse_stamp(entry).is_ok_and(|t| t >= from))
-        .last()
+        .rfind(|(_, (entry, _))| parse_stamp(entry).is_ok_and(|t| t >= from))
         .map(|(i, _)| i)
 }
 

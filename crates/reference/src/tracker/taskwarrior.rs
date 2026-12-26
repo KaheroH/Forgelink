@@ -178,6 +178,27 @@ pub struct NewTask {
     pub parent: Option<String>,
 }
 
+/// A media entry or session logged ad hoc (`J`), written whole in one import: finished ones
+/// with their end, feelings, time and closing note, stamped at the end like `d` leaves them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Logged {
+    pub uuid: Uuid,
+    pub description: String,
+    pub project: Option<String>,
+    pub ty: Option<String>,
+    pub stage: Option<tend::Stage>,
+    /// The entry a session belongs to (`task:<uuid>`).
+    pub parent: Option<String>,
+    /// When it was finished; `None` leaves it pending.
+    pub end: Option<chrono::DateTime<Utc>>,
+    pub span: Option<(u32, u32)>,
+    pub minutes: Option<u32>,
+    pub feelings: Vec<String>,
+    pub note: Option<String>,
+    /// Numeric fields to set (`page`, `episode`).
+    pub fields: Vec<(&'static str, u32)>,
+}
+
 /// The end of the due day, so the task turns overdue when the day is over rather than as it
 /// begins (which is what a bare `due:2026-12-31` would mean).
 pub fn due_stamp(item: &WorkItem) -> Option<String> {
@@ -652,6 +673,56 @@ impl Taskwarrior {
         )
         .await?;
         Ok(task.uuid)
+    }
+
+    /// Create a task logged ad hoc, finished or not, in one import, so undo sees one created
+    /// task. A finished one's `entry` is its `end`, so a day in the past reads as that day.
+    #[instrument(skip(self, l), fields(uuid = %l.uuid, finished = l.end.is_some(), stage = ?l.stage, session = l.parent.is_some()), err)]
+    pub async fn create_logged(&self, l: &Logged) -> Result<Uuid> {
+        let mut task = serde_json::json!({
+            "uuid": l.uuid.to_string(),
+            "description": l.description,
+            "status": if l.end.is_some() { "completed" } else { "pending" },
+            "tags": [self.tag],
+        });
+        let map = task.as_object_mut().expect("built as an object");
+        let mut put = |k: &str, v: serde_json::Value| drop(map.insert(k.to_string(), v));
+        if let Some(p) = &l.project {
+            put("project", p.as_str().into());
+        }
+        if let Some(t) = &l.ty {
+            put(tend::uda::TYPE, t.as_str().into());
+        }
+        if let Some(s) = l.stage {
+            put(tend::uda::STAGE, s.as_str().into());
+        }
+        if let Some(p) = &l.parent {
+            put("forgeparent", p.as_str().into());
+        }
+        if let Some((from, to)) = l.span {
+            put(tend::uda::FROM, from.into());
+            put(tend::uda::TO, to.into());
+        }
+        if let Some(m) = l.minutes {
+            put(tend::uda::MINUTES, m.into());
+        }
+        if !l.feelings.is_empty() {
+            put(tend::uda::FEELINGS, l.feelings.join(",").into());
+        }
+        for (k, v) in &l.fields {
+            put(k, (*v).into());
+        }
+        if let Some(end) = l.end {
+            let at = end.format("%Y%m%dT%H%M%SZ").to_string();
+            put("entry", at.as_str().into());
+            put("end", at.as_str().into());
+            if let Some(note) = &l.note {
+                put("annotations", serde_json::json!([{ "entry": at, "description": note }]));
+            }
+        }
+        debug!(uuid = %l.uuid, "importing a task logged ad hoc");
+        self.journaled(l.uuid, true, async { self.import_raw(&task).await.map(|()| String::new()) }).await?;
+        Ok(l.uuid)
     }
 
     pub async fn start(&self, uuid: Uuid) -> Result<()> {

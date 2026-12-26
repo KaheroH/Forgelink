@@ -93,11 +93,11 @@ impl Info {
         }
     }
 
-    /// Inbox notes and list items are wanted some day, not planned work: they stay off the plan
-    /// and the items list, and show in the Inbox and Lists panes instead. One you've put on a
-    /// day (`x` then `p`) is planned, so it shows on that day without being promoted.
+    /// Inbox notes, list items and entries logged ad hoc aren't planned work: they stay off the
+    /// plan and the items list, and show in the Inbox and Lists panes instead. One you've put on
+    /// a day (`x` then `p`) is planned, so it shows on that day without being promoted.
     pub fn on_plan(&self, scheduled: bool) -> bool {
-        scheduled || !matches!(self.stage, Some(Stage::Inbox | Stage::List))
+        scheduled || !matches!(self.stage, Some(Stage::Inbox | Stage::List | Stage::Logged))
     }
 
     pub fn is_tend(&self) -> bool {

@@ -143,6 +143,7 @@ const HELP: &[(&[Action], &str)] = &[
         "flow view: components, logs, traces (Esc or q closes)",
     ),
     (&[Action::Jot], "jot a note into the inbox"),
+    (&[Action::LogAdHoc], "log something watched or read (Diary, Lists)"),
     (
         &[Action::Triage],
         "inbox: make the note a list item of a type, or a plain task",

@@ -40,6 +40,11 @@ pub enum Modal {
         options: Vec<(Option<String>, String)>,
         index: usize,
     },
+    /// `J`: what to log, more of the selected entry or something new of a type.
+    LogPicker {
+        options: Vec<(crate::app::LogPick, String)>,
+        index: usize,
+    },
     /// How a chunk or entry made you feel, before `d` finishes it: any of `[media] feelings`.
     Feelings {
         key: String,
@@ -76,6 +81,10 @@ pub enum InputPurpose {
     ChunkNote,
     /// Where an open session stopped: `230`, or `230 45m`.
     Reached,
+    /// `J` on something new: its title, then `@ day` if it wasn't today.
+    LogTitle,
+    /// `J`: where it got to and the time (`120 40m`); for something new, empty is all of it.
+    LogReached,
 }
 
 impl Modal {
@@ -118,11 +127,25 @@ impl Modal {
                     }
                     (KeyCode::Esc, _) | (_, Some(Action::Quit)) => {
                         state.pending = None;
-                        let left = if matches!(finishing, crate::app::Finishing::Relog { .. }) { "Nothing changed" } else { "Left open" };
+                        let left = match finishing {
+                            crate::app::Finishing::Relog { .. } => "Nothing changed",
+                            crate::app::Finishing::Log => "Nothing logged",
+                            _ => "Left open",
+                        };
                         state.notify(left, false);
                         (None, None)
                     }
                     _ => (stay(chosen, index), None),
+                }
+            }
+            Modal::LogPicker { options, index } => {
+                let len = options.len();
+                match (key.code, state.keys.action(&key)) {
+                    (_, Some(Action::Down)) => (Some(Modal::LogPicker { options, index: (index + 1) % len }), None),
+                    (_, Some(Action::Up)) => (Some(Modal::LogPicker { options, index: (index + len - 1) % len }), None),
+                    (KeyCode::Enter, _) | (_, Some(Action::Select)) => (None, Some(Command::LogPicked(options[index].0.clone()))),
+                    (KeyCode::Esc, _) | (_, Some(Action::Quit)) => (None, None),
+                    _ => (Some(Modal::LogPicker { options, index }), None),
                 }
             }
             Modal::TypePicker { key: item, options, index } => {
@@ -188,11 +211,17 @@ impl Modal {
                         if purpose == InputPurpose::Filter {
                             state.set_filter(String::new());
                         }
-                        if matches!(purpose, InputPurpose::ChunkNote | InputPurpose::Reached)
+                        if matches!(purpose, InputPurpose::ChunkNote | InputPurpose::Reached | InputPurpose::LogTitle | InputPurpose::LogReached)
                             && let Some(p) = state.pending.take()
                         {
-                            let relog = matches!(p.finishing, crate::app::Finishing::Relog { .. });
-                            state.notify(if relog { "Nothing changed" } else { "Left open" }, false);
+                            state.notify(
+                                match p.finishing {
+                                    crate::app::Finishing::Relog { .. } => "Nothing changed",
+                                    crate::app::Finishing::Log => "Nothing logged",
+                                    _ => "Left open",
+                                },
+                                false,
+                            );
                         }
                         return (None, None);
                     }
@@ -250,6 +279,10 @@ impl Modal {
                             Some(crate::app::Finishing::Relog { .. }) => {
                                 format!(" {title}: time (`45m`) then note. Enter saves (empty clears both), Esc changes nothing ")
                             }
+                            Some(crate::app::Finishing::Log) => {
+                                let title = logged_title(state);
+                                format!(" A note on {title}? Enter logs it (empty: no note), Esc logs nothing ")
+                            }
                             _ => format!(" A note on {title}? Enter saves (empty skips), Esc keeps it open "),
                         }
                     }
@@ -257,6 +290,18 @@ impl Modal {
                         .pending
                         .as_ref()
                         .map_or_else(|| " Where did you stop? ".into(), |p| crate::app::reached_prompt(state, &p.key)),
+                    InputPurpose::LogTitle => {
+                        let ty = state.pending.as_ref().and_then(|p| p.log.as_ref()).and_then(|l| l.ty.clone()).unwrap_or_default();
+                        format!(" Log a {ty}: its title, then `@ yesterday`, `@ mon` or `@ dec 20` if it wasn't today ")
+                    }
+                    InputPurpose::LogReached => match state.pending.as_ref() {
+                        Some(p) if p.log.as_ref().is_some_and(|l| l.ty.is_none()) => crate::app::progress_prompt(state, &p.key),
+                        p => {
+                            let ty = p.and_then(|p| p.log.as_ref()).and_then(|l| l.ty.as_deref()).unwrap_or_default();
+                            let place = state.registry.types.get(ty).and_then(|t| t.split).map_or("place", tend::Split::place);
+                            format!(" {}: the {place} you stopped at and the time (`120 40m`), or empty if you finished it ", logged_title(state))
+                        }
+                    },
                     InputPurpose::Estimate => {
                         let default = format_estimate(state.plan.default_estimate());
                         let now = state
@@ -295,7 +340,11 @@ impl Modal {
                 );
             }
             Modal::Feelings { key, options, chosen, index, finishing } => {
-                let title = state.rows.iter().find(|r| r.item.key() == key).map_or("it", |r| r.item.title.as_str());
+                let logged = logged_title(state);
+                let title = match finishing {
+                    crate::app::Finishing::Log => logged.as_str(),
+                    _ => state.rows.iter().find(|r| r.item.key() == key).map_or("it", |r| r.item.title.as_str()),
+                };
 
                 let mut lines: Vec<Line> = options
                     .iter()
@@ -311,7 +360,11 @@ impl Modal {
                     lines.push(Line::styled("No feelings in [media] feelings – Enter goes on", theme::dim()));
                 }
                 lines.push(Line::default());
-                let esc = if matches!(finishing, crate::app::Finishing::Relog { .. }) { "changes nothing" } else { "keeps it open" };
+                let esc = match finishing {
+                    crate::app::Finishing::Relog { .. } => "changes nothing",
+                    crate::app::Finishing::Log => "logs nothing",
+                    _ => "keeps it open",
+                };
                 lines.push(Line::styled(format!("Space picks · Enter saves (none is fine) · Esc {esc}"), theme::dim()));
                 let rect = centered(area, 64, lines.len() as u16 + 2);
                 frame.render_widget(Clear, rect);
@@ -321,6 +374,22 @@ impl Modal {
                             .title(format!(" How did {title} make you feel? "))
                             .border_style(theme::focus()),
                     ),
+                    rect,
+                );
+            }
+            Modal::LogPicker { options, index } => {
+                let lines: Vec<Line> = options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, label))| {
+                        let style = if i == *index { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                        Line::styled(label.clone(), style)
+                    })
+                    .collect();
+                let rect = centered(area, 72, lines.len() as u16 + 2);
+                frame.render_widget(Clear, rect);
+                frame.render_widget(
+                    Paragraph::new(lines).block(Block::bordered().title(" Log what you watched or read ").border_style(theme::focus())),
                     rect,
                 );
             }
@@ -417,6 +486,15 @@ impl Modal {
     }
 }
 
+/// What `J` is logging, for the popups' titles: the new entry's title, or the entry's.
+fn logged_title(state: &AppState) -> String {
+    let Some(p) = state.pending.as_ref() else { return "it".into() };
+    match p.log.as_ref() {
+        Some(l) if !l.title.is_empty() => l.title.clone(),
+        _ => state.rows.iter().find(|r| r.item.key() == p.key).map_or_else(|| "it".into(), |r| r.item.title.clone()),
+    }
+}
+
 /// What Enter does with the text typed. The filter has applied as you typed, so it only closes.
 fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
     match purpose {
@@ -425,6 +503,8 @@ fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
         InputPurpose::Estimate => return Some(Command::SetEstimate(text.to_string())),
         InputPurpose::ChunkNote => return Some(Command::ChunkNote(text.to_string())),
         InputPurpose::Reached => return Some(Command::Reached(text.to_string())),
+        InputPurpose::LogTitle => return Some(Command::LogTitle(text.to_string())),
+        InputPurpose::LogReached => return Some(Command::LogReached(text.to_string())),
         _ if text.is_empty() => return None,
         _ => {}
     }
@@ -438,7 +518,9 @@ fn submit(purpose: InputPurpose, text: &str) -> Option<Command> {
         | InputPurpose::Schedule
         | InputPurpose::Estimate
         | InputPurpose::ChunkNote
-        | InputPurpose::Reached => None,
+        | InputPurpose::Reached
+        | InputPurpose::LogTitle
+        | InputPurpose::LogReached => None,
     }
 }
 

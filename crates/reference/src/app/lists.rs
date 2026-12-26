@@ -80,16 +80,28 @@ impl App {
         let Some(uuid) = item.task_uuid() else {
             return self.state.notify(format!("{} isn't a task", item.reference), true);
         };
-        if item.planning.tend.stage != Some(Stage::List) {
+        let logged = item.planning.tend.stage == Some(Stage::Logged);
+        if item.planning.tend.stage != Some(Stage::List) && !logged {
             return self.state.notify(format!("{} isn't a list item – + promotes those", item.title), true);
         }
         let ty = item.planning.tend.ty.clone().unwrap_or_default();
         let acts = self.state.registry.types.get(&ty).is_some_and(|t| t.on == tend::Trigger::Promote);
         let trace = crate::trace::current().unwrap_or_else(crate::trace::new_id);
         info!(%ty, acts, %trace, "promoted: the dispatcher acts on it if its type runs on promote");
-        self.patch(key, |i| i.planning.tend.stage = Some(Stage::Task));
+        self.patch(key, |i| {
+            i.planning.tend.stage = Some(Stage::Task);
+            if logged {
+                i.planning.tend.state = None;
+            }
+        });
         let message = if acts { format!("Promoted {} – the dispatcher will act on it", item.title) } else { format!("Promoted {}", item.title) };
-        self.write_tend(uuid, vec!["tend_stage:task".into(), format!("tend_trace:{trace}")], message);
+        let mut changes = vec!["tend_stage:task".into(), format!("tend_trace:{trace}")];
+        // A logged entry's state is its lookup's: cleared, so the action runs.
+        if logged {
+            info!("promoting an entry logged ad hoc: its lookup's state is cleared so the action runs");
+            changes.extend(["tend_state:".to_string(), "tend_status:".to_string()]);
+        }
+        self.write_tend(uuid, changes, message);
     }
 
     /// Clear the action's state, so the dispatcher runs it again.

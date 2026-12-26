@@ -101,6 +101,8 @@ pub enum Action {
     Launch,
     /// Jot a note into the inbox.
     Jot,
+    /// Diary and Lists: log something watched or read ad hoc.
+    LogAdHoc,
     /// Start a range at the selection; `x` then grabs every row up to where the cursor is.
     Visual,
 }
@@ -187,6 +189,7 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::Retry, &["!"]),
     (Action::Launch, &["l"]),
     (Action::Jot, &["w"]),
+    (Action::LogAdHoc, &["J"]),
     (Action::Visual, &["V"]),
 ];
 

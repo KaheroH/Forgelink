@@ -87,6 +87,13 @@ pub enum Command {
     FeelingsPicked(String, crate::app::Finishing, Vec<String>),
     /// Diary `c`: edit what was logged on this finished chunk, session or entry.
     Relog(String),
+    /// `J` with this row selected: log something watched or read ad hoc.
+    LogAdHoc(Option<String>),
+    LogPicked(crate::app::LogPick),
+    /// A new entry's title, and `@ day` if it wasn't today.
+    LogTitle(String),
+    /// Where `J`'s entry got to (`230 40m`), for the log waiting in `pending`.
+    LogReached(String),
     /// Where an open session stopped (`230`, `230 45m`), for the one waiting in `pending`.
     Reached(String),
     /// The note for the chunk or session waiting in `pending` (empty: none).
@@ -350,7 +357,7 @@ impl Ui {
             let key = item.key().to_string();
             if let crate::app::Finishing::Session { .. } = finishing {
                 tracing::info!(task = %item.reference, "media: an open session, so asking where it stopped first");
-                app.state.pending = Some(crate::app::Pending { key, finishing, reached: None, minutes: None, feelings: vec![] });
+                app.state.pending = Some(crate::app::Pending { key, finishing, log: None, reached: None, minutes: None, feelings: vec![] });
                 self.modal = Some(Modal::input(InputPurpose::Reached, String::new()));
                 return Ok(());
             }
@@ -396,6 +403,54 @@ impl Ui {
                 tracing::info!(task = %attempt.reference, chars = note.len(), "attempt finished with a tasting note");
                 app.perform(ForgeAction::MarkDone { note: Some(note) });
             }
+        }
+        Ok(())
+    }
+
+    /// `J`: more of the selected entry (or the selected chunk's), when it's an open book, paper
+    /// or series, then something new of each listable type.
+    fn log_picker(&mut self, app: &mut App, key: Option<String>) {
+        let mut options: Vec<(crate::app::LogPick, String)> = vec![];
+        if let Some(entry) = key.as_deref().and_then(|k| crate::app::progress_target(&app.state, k)) {
+            let verb = crate::app::split_of(&app.state, &entry).map_or("Read", tend::Split::verb);
+            options.push((crate::app::LogPick::Progress(entry.key().to_string()), format!("{verb} more of {}", entry.title)));
+        }
+        options.extend(app.state.registry.listable().map(|(name, t)| {
+            let about = if t.description.is_empty() { String::new() } else { format!(" – {}", t.description) };
+            (crate::app::LogPick::New(name.clone()), format!("a new {name}{about}"))
+        }));
+        if options.is_empty() {
+            app.state.notify("No types in the tend registry to log", true);
+            return;
+        }
+        tracing::info!(progress = matches!(options[0].0, crate::app::LogPick::Progress(_)), types = options.len(), "J: picker opened");
+        self.modal = Some(Modal::LogPicker { options, index: 0 });
+    }
+
+    /// Feelings picked for something logged ad hoc: a whole new entry gets its review in
+    /// `$EDITOR`, as `d` on an entry does; a part (or progress) gets a one-line note.
+    fn log_felt(&mut self, app: &mut App, terminal: &mut DefaultTerminal, feelings: Vec<String>) -> Result<()> {
+        let Some(mut p) = app.state.pending.take() else { return Ok(()) };
+        let Some(log) = p.log.clone() else { return Ok(()) };
+        p.feelings = feelings;
+        let (Some(ty), None) = (&log.ty, p.reached) else {
+            app.state.pending = Some(p);
+            self.modal = Some(Modal::input(InputPurpose::ChunkNote, String::new()));
+            return Ok(());
+        };
+        let felt = if p.feelings.is_empty() { String::new() } else { format!(" ({})", p.feelings.join(", ")) };
+        let header = format!(
+            "How was {}{felt}? What stayed with you.\n\
+             Leave it empty to log it without a note. Exit with an error (:cq in vim) to log nothing.",
+            log.title
+        );
+        match editor::edit_note(terminal, &header)? {
+            editor::Note::BackedOut => {
+                tracing::info!(title = %log.title, "ad hoc review backed out, so nothing is logged");
+                app.state.notify("Nothing logged", false);
+            }
+            editor::Note::Empty => app.log_new(ty, &log.title, log.day, None, p.minutes, p.feelings, None),
+            editor::Note::Text(note) => app.log_new(ty, &log.title, log.day, None, p.minutes, p.feelings, Some(note)),
         }
         Ok(())
     }
@@ -869,13 +924,74 @@ impl Ui {
                     let time = item.planning.tend.minutes.map(|m| format!("{m}m ")).unwrap_or_default();
                     let prefill = format!("{time}{note}").trim_end().to_string();
                     let finishing = crate::app::Finishing::Relog { entry: false };
-                    app.state.pending = Some(crate::app::Pending { key, finishing, reached: None, minutes: None, feelings });
+                    app.state.pending = Some(crate::app::Pending { key, finishing, log: None, reached: None, minutes: None, feelings });
                     self.modal = Some(Modal::input(InputPurpose::ChunkNote, prefill));
+                }
+            }
+            Command::FeelingsPicked(_, crate::app::Finishing::Log, feelings) => self.log_felt(app, terminal, feelings)?,
+            Command::LogAdHoc(key) => self.log_picker(app, key),
+            Command::LogPicked(pick) => {
+                let today = chrono::Local::now().date_naive();
+                let (key, ty, purpose) = match pick {
+                    crate::app::LogPick::Progress(key) => (key, None, InputPurpose::LogReached),
+                    crate::app::LogPick::New(ty) => (String::new(), Some(ty), InputPurpose::LogTitle),
+                };
+                tracing::info!(%key, ?ty, "J: logging ad hoc, progress on an entry or something new");
+                let log = Some(crate::app::AdHoc { ty, title: String::new(), day: today });
+                app.state.pending = Some(crate::app::Pending { key, finishing: crate::app::Finishing::Log, log, reached: None, minutes: None, feelings: vec![] });
+                self.modal = Some(Modal::input(purpose, String::new()));
+            }
+            Command::LogTitle(text) => {
+                let today = chrono::Local::now().date_naive();
+                let parsed = crate::app::split_day(&text, today).and_then(|(t, d)| if t.is_empty() { Err("The title first".to_string()) } else { Ok((t, d)) });
+                let Some(log) = app.state.pending.as_mut().and_then(|p| p.log.as_mut()) else { return Ok(()) };
+                match parsed {
+                    Ok((title, day)) => {
+                        log.title = title;
+                        log.day = day;
+                        let ty = log.ty.clone().unwrap_or_default();
+                        let split = app.state.registry.types.get(&ty).and_then(|t| t.split);
+                        tracing::info!(%ty, %day, split = ?split, "ad hoc title read: a book or series asks where it got to, anything else goes to feelings");
+                        self.modal = Some(match split {
+                            Some(_) => Modal::input(InputPurpose::LogReached, String::new()),
+                            None => Modal::feelings(&app.state, String::new(), crate::app::Finishing::Log),
+                        });
+                    }
+                    Err(why) => {
+                        app.state.notify(why, true);
+                        self.modal = Some(Modal::input(InputPurpose::LogTitle, text));
+                    }
+                }
+            }
+            Command::LogReached(text) => {
+                let today = chrono::Local::now().date_naive();
+                let Some(p) = app.state.pending.clone() else { return Ok(()) };
+                let Some(log) = p.log.as_ref() else { return Ok(()) };
+                let parsed = match log.ty {
+                    None => crate::app::parse_progress(&app.state, &p.key, &text, today).map(|(r, m, d)| (Some(r), m, d)),
+                    Some(_) => crate::app::parse_new_reached(&text).map(|(r, m)| (r, m, log.day)),
+                };
+                match parsed {
+                    Ok((reached, minutes, day)) => {
+                        let p = app.state.pending.as_mut().expect("cloned above");
+                        p.reached = reached;
+                        p.minutes = minutes;
+                        if let Some(l) = p.log.as_mut() {
+                            l.day = day;
+                        }
+                        let key = p.key.clone();
+                        self.modal = Some(Modal::feelings(&app.state, key, crate::app::Finishing::Log));
+                    }
+                    Err(why) => {
+                        tracing::info!(input = %text, %why, "ad hoc stop point refused, so the prompt stays open with what was typed");
+                        app.state.notify(why, true);
+                        self.modal = Some(Modal::input(InputPurpose::LogReached, text));
+                    }
                 }
             }
             Command::FeelingsPicked(key, finishing, feelings) => match finishing {
                 crate::app::Finishing::Chunk { .. } => {
-                    app.state.pending = Some(crate::app::Pending { key, finishing, reached: None, minutes: None, feelings });
+                    app.state.pending = Some(crate::app::Pending { key, finishing, log: None, reached: None, minutes: None, feelings });
                     self.modal = Some(Modal::input(InputPurpose::ChunkNote, String::new()));
                 }
                 crate::app::Finishing::Session { .. } => {
@@ -885,7 +1001,7 @@ impl Ui {
                     }
                 }
                 crate::app::Finishing::Entry => self.review_note(app, terminal, &key, feelings)?,
-                crate::app::Finishing::Relog { .. } => unreachable!("matched above"),
+                crate::app::Finishing::Relog { .. } | crate::app::Finishing::Log => unreachable!("matched above"),
             },
             Command::ChunkNote(text) => match app.state.pending.take() {
                 Some(crate::app::Pending { key, finishing: crate::app::Finishing::Chunk { .. }, feelings, .. }) => {
@@ -898,6 +1014,7 @@ impl Ui {
                     reached: Some(reached),
                     minutes,
                     feelings,
+                    ..
                 }) => {
                     let note = Some(text.trim().to_string()).filter(|t| !t.is_empty());
                     if app.finish_session(&key, reached, minutes, feelings, note) {
@@ -908,6 +1025,19 @@ impl Ui {
                 Some(crate::app::Pending { key, finishing: crate::app::Finishing::Relog { .. }, feelings, .. }) => {
                     let (minutes, note) = crate::app::split_note(&text);
                     app.relog(&key, feelings, minutes, note);
+                }
+                Some(crate::app::Pending { key, finishing: crate::app::Finishing::Log, log: Some(log), reached, minutes, feelings }) => {
+                    let note = Some(text.trim().to_string()).filter(|t| !t.is_empty());
+                    match (&log.ty, reached) {
+                        (None, Some(reached)) => {
+                            if app.log_progress(&key, reached, minutes, log.day, feelings, note) {
+                                tracing::info!(entry = %key, "ad hoc progress reached the end, so the entry's own finish follows");
+                                self.modal = Some(Modal::feelings(&app.state, key, crate::app::Finishing::Entry));
+                            }
+                        }
+                        (Some(ty), _) => app.log_new(ty, &log.title, log.day, reached, minutes, feelings, note),
+                        (None, None) => tracing::warn!("ad hoc progress with no stop point: nothing logged"),
+                    }
                 }
                 other => tracing::warn!(?other, "a note arrived with no chunk or session waiting for it: ignored"),
             },

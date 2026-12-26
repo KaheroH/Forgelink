@@ -31,13 +31,18 @@ pub enum Finishing {
     /// Already finished: `c` in the Diary, editing what was logged. `entry` for a film or book
     /// (feelings and a review), else a chunk or session (feelings, then time and note).
     Relog { entry: bool },
+    /// Logged ad hoc with `J`: what, in `Pending::log`.
+    Log,
 }
 
 /// A chunk or session `d` is part-way through finishing, carried between its prompts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pending {
+    /// The chunk, session or entry; for `J` on something new, empty.
     pub key: String,
     pub finishing: Finishing,
+    /// What `J` is logging, when that's what this is.
+    pub log: Option<super::AdHoc>,
     /// The page or episode a session stopped at.
     pub reached: Option<u32>,
     pub minutes: Option<u32>,
@@ -95,7 +100,7 @@ pub fn parse_reached(input: &str, done: u32, total: Option<u32>, split: Split) -
     let first = words.next().ok_or_else(|| format!("Give the {place} you reached, and the time if you like: `230 45m`"))?;
     let reached: u32 = first.parse().map_err(|_| format!("{first:?} isn't a {place} number"))?;
     if reached <= done {
-        return Err(format!("You were already at {place} {done}: give one past it, or Esc to leave it open"));
+        return Err(format!("You were already at {place} {done}: give one past it"));
     }
     if let Some(t) = total
         && reached > t
@@ -162,7 +167,7 @@ pub fn speed(state: &AppState, ty: &str) -> Speed {
     if timed.len() < MEASURED_AFTER {
         return Speed { wpm: f64::from(state.media.wpm), sessions: 0 };
     }
-    timed.sort_by(|a, b| b.0.cmp(&a.0));
+    timed.sort_by_key(|t| std::cmp::Reverse(t.0));
     timed.truncate(MEASURED_FROM);
     let words: f64 = timed.iter().map(|t| t.1).sum();
     let minutes: u32 = timed.iter().map(|t| t.2).sum();
@@ -440,13 +445,15 @@ impl App {
             days[0].format("%a %d"),
             days[days.len() - 1].format("%a %d %b")
         );
+        // The weekdays go on each chunk, so `J` can split again on the same ones.
+        let text = (!weekdays.is_empty()).then(|| days_text(&weekdays));
         let tw = self.tw.clone();
         self.plan_write(async move {
             for uuid in old {
                 tw.delete(uuid).await?;
             }
             for (task, from, to) in &new {
-                tw.create_media(task, Some((*from, *to)), None).await?;
+                tw.create_media(task, Some((*from, *to)), text.clone()).await?;
             }
             Ok(message)
         });

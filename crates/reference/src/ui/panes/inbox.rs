@@ -22,7 +22,7 @@ pub struct Inbox {
 pub fn rows(state: &AppState) -> Vec<&Row> {
     let mut rows: Vec<&Row> =
         state.rows.iter().filter(|r| !r.item.is_done() && r.item.planning.tend.stage == Some(Stage::Inbox)).collect();
-    rows.sort_by(|a, b| b.item.updated_at.cmp(&a.item.updated_at));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.item.updated_at));
     rows
 }
 
