@@ -181,11 +181,16 @@ impl Pane for Diary {
     fn handle(&mut self, action: Action, state: &AppState) -> Option<Command> {
         match action {
             Action::Select => self.cursor.show_parent(&listing(state), state),
+            // Edit what was logged: the finishing popups again, filled in.
+            Action::Comment => {
+                let listing = listing(state);
+                self.cursor.current(&listing, state).map(|key| Command::Relog(key.to_string())).or(Some(Command::Redraw))
+            }
             _ => self.cursor.handle(action, &listing(state), state),
         }
     }
 
     fn hints(&self) -> &'static [Hint] {
-        &[(&[Action::Down, Action::Up], "move"), (&[Action::Select], "entry")]
+        &[(&[Action::Down, Action::Up], "move"), (&[Action::Select], "entry"), (&[Action::Comment], "edit")]
     }
 }

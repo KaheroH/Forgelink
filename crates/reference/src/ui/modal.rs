@@ -2,7 +2,7 @@
 
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
@@ -17,11 +17,12 @@ use crate::app::AppState;
 use crate::keys::Action;
 use crate::model::TASK_URL;
 use crate::plan::editor::format_estimate;
+use super::textbox::TextBox;
 
 pub enum Modal {
     Input {
         purpose: InputPurpose,
-        buffer: String,
+        buffer: TextBox,
     },
     /// `then` runs on yes.
     Confirm {
@@ -43,6 +44,8 @@ pub enum Modal {
     Feelings {
         key: String,
         finishing: crate::app::Finishing,
+        /// `[media] feelings`, then any already logged on it that the list no longer has.
+        options: Vec<String>,
         chosen: Vec<bool>,
         index: usize,
     },
@@ -77,21 +80,31 @@ pub enum InputPurpose {
 
 impl Modal {
     pub fn input(purpose: InputPurpose, buffer: String) -> Modal {
-        Modal::Input { purpose, buffer }
+        Modal::Input { purpose, buffer: TextBox::new(buffer) }
     }
 
     /// The feelings checklist for `key`, nothing picked yet.
     pub fn feelings(state: &AppState, key: String, finishing: crate::app::Finishing) -> Modal {
-        Modal::Feelings { key, finishing, chosen: vec![false; state.media.feelings.len()], index: 0 }
+        Modal::feelings_from(state, key, finishing, &[])
+    }
+
+    /// The feelings checklist for `key` with `logged` already ticked, for editing them.
+    pub fn feelings_from(state: &AppState, key: String, finishing: crate::app::Finishing, logged: &[String]) -> Modal {
+        let mut options = state.media.feelings.clone();
+        options.extend(logged.iter().filter(|f| !options.contains(f)).cloned().collect::<Vec<_>>());
+        let chosen = options.iter().map(|f| logged.contains(f)).collect();
+        Modal::Feelings { key, finishing, options, chosen, index: 0 }
     }
 
     /// Handle a key. Returns the modal if it stays open, and the command the key produced.
     pub fn handle(self, key: KeyEvent, state: &mut AppState) -> (Option<Modal>, Option<Command>) {
         match self {
             Modal::Help => (None, None),
-            Modal::Feelings { key: item, finishing, mut chosen, index } => {
+            Modal::Feelings { key: item, finishing, options, mut chosen, index } => {
                 let len = chosen.len();
-                let stay = |chosen, index| Some(Modal::Feelings { key: item.clone(), finishing: finishing.clone(), chosen, index });
+                let stay = |chosen, index| {
+                    Some(Modal::Feelings { key: item.clone(), finishing: finishing.clone(), options: options.clone(), chosen, index })
+                };
                 match (key.code, state.keys.action(&key)) {
                     (KeyCode::Char(' '), _) if len > 0 => {
                         chosen[index] = !chosen[index];
@@ -100,12 +113,13 @@ impl Modal {
                     (_, Some(Action::Down)) if len > 0 => (stay(chosen, (index + 1) % len), None),
                     (_, Some(Action::Up)) if len > 0 => (stay(chosen, (index + len - 1) % len), None),
                     (KeyCode::Enter, _) => {
-                        let picked = state.media.feelings.iter().zip(&chosen).filter(|(_, c)| **c).map(|(f, _)| f.clone()).collect();
+                        let picked = options.iter().zip(&chosen).filter(|(_, c)| **c).map(|(f, _)| f.clone()).collect();
                         (None, Some(Command::FeelingsPicked(item, finishing, picked)))
                     }
                     (KeyCode::Esc, _) | (_, Some(Action::Quit)) => {
                         state.pending = None;
-                        state.notify("Left open", false);
+                        let left = if matches!(finishing, crate::app::Finishing::Relog { .. }) { "Nothing changed" } else { "Left open" };
+                        state.notify(left, false);
                         (None, None)
                     }
                     _ => (stay(chosen, index), None),
@@ -174,22 +188,23 @@ impl Modal {
                         if purpose == InputPurpose::Filter {
                             state.set_filter(String::new());
                         }
-                        if matches!(purpose, InputPurpose::ChunkNote | InputPurpose::Reached) && state.pending.take().is_some() {
-                            state.notify("Left open", false);
+                        if matches!(purpose, InputPurpose::ChunkNote | InputPurpose::Reached)
+                            && let Some(p) = state.pending.take()
+                        {
+                            let relog = matches!(p.finishing, crate::app::Finishing::Relog { .. });
+                            state.notify(if relog { "Nothing changed" } else { "Left open" }, false);
                         }
                         return (None, None);
                     }
-                    KeyCode::Enter => return (None, submit(purpose, buffer.trim())),
-                    KeyCode::Backspace => drop(buffer.pop()),
-                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        buffer.clear()
+                    KeyCode::Enter => return (None, submit(purpose, buffer.text().trim())),
+                    _ => {
+                        let inner = buffer.drawn();
+                        buffer.handle(&key, inner);
                     }
-                    KeyCode::Char(c) => buffer.push(c),
-                    _ => {}
                 }
                 if purpose == InputPurpose::Filter {
                     // Filter as you type.
-                    state.set_filter(buffer.clone());
+                    state.set_filter(buffer.text().to_string());
                 }
                 (Some(Modal::Input { purpose, buffer }), None)
             }
@@ -228,11 +243,15 @@ impl Modal {
                             .and_then(|p| state.rows.iter().find(|r| r.item.key() == p.key))
                             .map_or("it", |r| r.item.title.as_str());
                         // A session's time was asked with where it stopped; a chunk's comes here.
-                        let time = match pending.map(|p| &p.finishing) {
-                            Some(crate::app::Finishing::Chunk { .. }) => " Start with the time (`45m …`) to log it.",
-                            _ => "",
-                        };
-                        format!(" A note on {title}?{time} Enter saves (empty skips), Esc keeps it open ")
+                        match pending.map(|p| &p.finishing) {
+                            Some(crate::app::Finishing::Chunk { .. }) => {
+                                format!(" A note on {title}? Start with the time (`45m …`) to log it. Enter saves (empty skips), Esc keeps it open ")
+                            }
+                            Some(crate::app::Finishing::Relog { .. }) => {
+                                format!(" {title}: time (`45m`) then note. Enter saves (empty clears both), Esc changes nothing ")
+                            }
+                            _ => format!(" A note on {title}? Enter saves (empty skips), Esc keeps it open "),
+                        }
                     }
                     InputPurpose::Reached => state
                         .pending
@@ -247,10 +266,11 @@ impl Modal {
                         format!(" Estimate, now {now} (2h, 90m; empty means {default}) ")
                     }
                 };
-                let rect = centered(area, 60, 3);
+                let (rect, scroll) = input_box(area, &title, buffer);
                 frame.render_widget(Clear, rect);
                 frame.render_widget(
-                    Paragraph::new(format!("{buffer}▏"))
+                    Paragraph::new(buffer.lines(rect.width.saturating_sub(2).max(1)))
+                        .scroll((scroll, 0))
                         .block(Block::bordered().title(title).border_style(theme::focus())),
                     rect,
                 );
@@ -274,12 +294,10 @@ impl Modal {
                     rect,
                 );
             }
-            Modal::Feelings { key, chosen, index, .. } => {
+            Modal::Feelings { key, options, chosen, index, finishing } => {
                 let title = state.rows.iter().find(|r| r.item.key() == key).map_or("it", |r| r.item.title.as_str());
 
-                let mut lines: Vec<Line> = state
-                    .media
-                    .feelings
+                let mut lines: Vec<Line> = options
                     .iter()
                     .zip(chosen)
                     .enumerate()
@@ -293,7 +311,8 @@ impl Modal {
                     lines.push(Line::styled("No feelings in [media] feelings – Enter goes on", theme::dim()));
                 }
                 lines.push(Line::default());
-                lines.push(Line::styled("Space picks · Enter saves (none is fine) · Esc keeps it open", theme::dim()));
+                let esc = if matches!(finishing, crate::app::Finishing::Relog { .. }) { "changes nothing" } else { "keeps it open" };
+                lines.push(Line::styled(format!("Space picks · Enter saves (none is fine) · Esc {esc}"), theme::dim()));
                 let rect = centered(area, 64, lines.len() as u16 + 2);
                 frame.render_widget(Clear, rect);
                 frame.render_widget(
@@ -517,6 +536,27 @@ fn parent_lines(item: &str, from: &str, state: &AppState) -> (String, Vec<Line<'
         ])
     });
     (title, lines)
+}
+
+/// The input box for `title` holding `text`: 60% of the screen wide, or wider to fit the title,
+/// and as tall as the text wraps to, so a long note grows the box instead of running off its
+/// edge. Past the screen's height it stops growing and scrolls just enough to keep the
+/// cursor's row in view: the second value is the rows scrolled.
+fn input_box(area: Rect, title: &str, text: &TextBox) -> (Rect, u16) {
+    let title_width = u16::try_from(Line::from(title).width()).unwrap_or(u16::MAX).saturating_add(4);
+    let width = (area.width * 60 / 100).max(30).max(title_width).min(area.width);
+    let inner = width.saturating_sub(2).max(1);
+    let rows = u16::try_from(text.rows(inner).len()).unwrap_or(u16::MAX);
+    let shown = rows.min(area.height.saturating_sub(4).max(1));
+    let height = (shown + 2).min(area.height);
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 3,
+        width,
+        height,
+    );
+    let cursor_row = u16::try_from(text.cursor_at(inner).0).unwrap_or(u16::MAX);
+    (rect, (cursor_row + 1).saturating_sub(shown))
 }
 
 fn centered(area: Rect, percent_width: u16, height: u16) -> Rect {

@@ -42,7 +42,13 @@ pub enum Note {
 /// different things (finish without a note, or don't finish at all).
 #[instrument(skip(terminal), err)]
 pub fn edit_note(terminal: &mut DefaultTerminal, header: &str) -> Result<Note> {
-    let initial = format!("\n\n{MARKER} {header}\n     This block is removed. -->\n");
+    edit_note_from(terminal, header, "")
+}
+
+/// `edit_note`, starting from `text` (a review being edited) rather than an empty file.
+#[instrument(skip(terminal, text), fields(chars = text.len()), err)]
+pub fn edit_note_from(terminal: &mut DefaultTerminal, header: &str, text: &str) -> Result<Note> {
+    let initial = format!("{text}\n\n{MARKER} {header}\n     This block is removed. -->\n");
     let Some(text) = edit_file(terminal, &initial, ".md")? else {
         return Ok(Note::BackedOut);
     };

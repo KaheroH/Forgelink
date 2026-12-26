@@ -130,14 +130,22 @@ pub fn task_item(task: Task) -> WorkItem {
 /// The newest annotation made within two minutes of the task's end, leaving out links and the
 /// dispatcher's own `tend …` lines: the note `d` saves just before `task done`.
 fn closing_note(task: &Task) -> Option<String> {
-    let end = parse_stamp(task.end.as_deref()?).ok()?;
+    let notes: Vec<(&str, &str)> = task.annotations.iter().map(|a| (a.entry.as_str(), a.description.as_str())).collect();
+    closing_note_at(task.end.as_deref()?, &notes).map(|i| task.annotations[i].description.clone())
+}
+
+/// Which of `(entry, description)` annotations is the closing note of a task that ended at
+/// `end`, by the rule above. Shared with the Diary's `c`, which rewrites that annotation.
+pub fn closing_note_at(end: &str, notes: &[(&str, &str)]) -> Option<usize> {
+    let end = parse_stamp(end).ok()?;
     let from = end - chrono::Duration::minutes(2);
-    task.annotations
+    notes
         .iter()
-        .filter(|a| Link::from_annotation(&a.description).is_none() && !a.description.starts_with("tend "))
-        .filter(|a| parse_stamp(&a.entry).is_ok_and(|t| t >= from))
+        .enumerate()
+        .filter(|(_, (_, text))| Link::from_annotation(text).is_none() && !text.starts_with("tend "))
+        .filter(|(_, (entry, _))| parse_stamp(entry).is_ok_and(|t| t >= from))
         .last()
-        .map(|a| a.description.clone())
+        .map(|(i, _)| i)
 }
 
 #[async_trait]
@@ -231,6 +239,20 @@ impl Forge for TaskSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_closing_note_is_the_newest_plain_one_near_the_end() {
+        let end = "20261226T020353Z";
+        let notes = [
+            ("20261225T213435Z", "an early note"),
+            ("20261226T020300Z", "the note"),
+            ("20261226T020350Z", "tend ready: in Jellyfin"),
+            ("20261226T020352Z", "link: https://example.org docs"),
+        ];
+        assert_eq!(closing_note_at(end, &notes), Some(1));
+        assert_eq!(closing_note_at(end, &notes[..1]), None);
+        assert_eq!(closing_note_at("not a stamp", &notes), None);
+    }
 
     #[test]
     fn a_task_becomes_an_item_keyed_by_uuid() {

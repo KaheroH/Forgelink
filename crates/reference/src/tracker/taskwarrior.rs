@@ -353,6 +353,55 @@ impl Taskwarrior {
         Ok(None)
     }
 
+    /// Rewrite what was logged when a finished chunk or entry was finished: its feelings, its
+    /// time (`None` clears it) and its closing note. The note is replaced in place, keeping its
+    /// timestamp, since the Diary finds it by being within two minutes of `end`; a new note gets
+    /// `end` as its time. One import, so undo sees one change.
+    #[instrument(skip(self, note), fields(feelings = feelings.len(), note = note.is_some()), err)]
+    pub async fn relog(&self, uuid: Uuid, feelings: &[String], minutes: Option<u32>, note: Option<&str>) -> Result<()> {
+        let mut task = self.raw(uuid).await?.with_context(|| format!("task {uuid} not found"))?;
+        let map = task.as_object_mut().context("task export isn't an object")?;
+        let end = map.get("end").and_then(|e| e.as_str()).map(str::to_string);
+        match feelings.is_empty() {
+            true => drop(map.remove("feelings")),
+            false => drop(map.insert("feelings".into(), feelings.join(",").into())),
+        }
+        match minutes {
+            None => drop(map.remove(tend::uda::MINUTES)),
+            Some(m) => drop(map.insert(tend::uda::MINUTES.into(), m.into())),
+        }
+        let mut notes: Vec<serde_json::Value> =
+            map.get("annotations").and_then(|a| a.as_array()).cloned().unwrap_or_default();
+        let pairs: Vec<(String, String)> = notes
+            .iter()
+            .map(|a| (a["entry"].as_str().unwrap_or("").to_string(), a["description"].as_str().unwrap_or("").to_string()))
+            .collect();
+        let refs: Vec<(&str, &str)> = pairs.iter().map(|(e, d)| (e.as_str(), d.as_str())).collect();
+        let at = end.as_deref().and_then(|e| crate::forge::taskwarrior::closing_note_at(e, &refs));
+        let decision = match (at, note, &end) {
+            (Some(i), Some(text), _) => {
+                notes[i]["description"] = text.into();
+                "replaced the closing note in place"
+            }
+            (Some(i), None, _) => {
+                notes.remove(i);
+                "removed the closing note"
+            }
+            (None, Some(text), Some(end)) => {
+                notes.push(serde_json::json!({ "entry": end, "description": text }));
+                "added a closing note stamped with the task's end"
+            }
+            (None, Some(_), None) => "the task has no end, so the note is left out",
+            (None, None, _) => "no note before or after",
+        };
+        debug!(%uuid, decision, "relogging a finished task");
+        match notes.is_empty() {
+            true => drop(map.remove("annotations")),
+            false => drop(map.insert("annotations".into(), notes.into())),
+        }
+        self.journaled(uuid, false, async { self.import_raw(&task).await.map(|()| String::new()) }).await
+    }
+
     async fn import_raw(&self, task: &serde_json::Value) -> Result<()> {
         self.run(
             &["import", "-"],

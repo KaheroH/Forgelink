@@ -209,7 +209,7 @@ Time left shows in the Lists rows (`p. 500/604 · ~1.1 h left`) and the detail p
 
 Two panes read what that leaves behind:
 
-- `diary`: every finished entry and chunk, newest first, by month: the day, type, title, feelings and the first line of the note.
+- `diary`: every finished entry and chunk, newest first, by month: the day, type, title, feelings and the first line of the note. `c` on a row edits what was logged with the same popups as when it was finished, filled in: feelings, then for a chunk or session its time and note on one line (`45m The water of life`; clearing the line clears both), or for a film or book its review in `$EDITOR`. The note is replaced in place, keeping its timestamp. Esc, or exiting the editor with an error, changes nothing, and `u` undoes a saved edit.
 - `stats`: the same by month: finished entries by type, pages and episodes (a chunk counts its span; an entry finished without chunks counts its total, less what its chunks covered), hours watched (films' runtime, and episodes × the series' runtime), hours read (the time given at `d`, else the pages at the type's speed), and the three feelings logged most. It has no cursor: the month of whatever is selected is highlighted.
 
 A layout with both, reading from the month to the entry:
@@ -269,6 +269,8 @@ Items and epics sort by one key at a time, and the remaining keys break ties: so
 Priority comes from labels, through the `[priority]` table in the config. Without one, `Priority::Critical/High/Medium/Low` rank 4 to 1, and anything else counts as unprioritised. Unprioritised items sort last in either direction.
 
 ## Keys
+
+Prompts (notes, filters, dates) wrap what's typed and grow with it, up to the screen's height, and are wide enough for their title where the screen allows. Inside one, Left/Right (`C-b`/`C-f`) move by character, `C-Left`/`C-Right` (`A-b`/`A-f`) by word, Home/End (`C-a`/`C-e`) to either end, and Up/Down between wrapped rows, keeping the column. Backspace and Delete (`C-d`) remove a character, `C-w` (`A-Backspace`) the word before the cursor, `C-u` everything before it and `C-k` everything after. Enter saves and Esc cancels.
 
 Every list keeps 10 rows visible above and below the cursor, like vim's `scrolloff=10`, and scrolls only once the cursor comes inside that margin (fewer rows on a pane under 21 rows, so the cursor stays centred). `?` in the app lists them all, with whatever keys are actually bound. The defaults suit classic Colemak, so `h`/`n`/`e`/`i` move left/down/up/right, where QWERTY's `h`/`j`/`k`/`l` sit. Arrows, PageUp/PageDown and Home/End always work too. The ones worth knowing up front:
 

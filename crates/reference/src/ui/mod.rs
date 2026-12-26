@@ -17,6 +17,7 @@ pub mod layout;
 mod modal;
 mod panes;
 mod term;
+mod textbox;
 mod theme;
 mod view;
 
@@ -84,6 +85,8 @@ pub enum Command {
     Visual,
     /// Feelings chosen for a chunk or entry about to be finished.
     FeelingsPicked(String, crate::app::Finishing, Vec<String>),
+    /// Diary `c`: edit what was logged on this finished chunk, session or entry.
+    Relog(String),
     /// Where an open session stopped (`230`, `230 45m`), for the one waiting in `pending`.
     Reached(String),
     /// The note for the chunk or session waiting in `pending` (empty: none).
@@ -840,6 +843,36 @@ impl Ui {
                     }
                 }
             }
+            Command::Relog(key) => {
+                let Some(item) = app.state.rows.iter().find(|r| r.item.key() == key).map(|r| r.item.clone()) else {
+                    return Ok(());
+                };
+                let entry = item.planning.tend.span.is_none();
+                tracing::info!(task = %item.reference, entry, "diary: editing what was logged, starting from it");
+                let finishing = crate::app::Finishing::Relog { entry };
+                self.modal = Some(Modal::feelings_from(&app.state, key, finishing, &item.planning.tend.feelings));
+            }
+            Command::FeelingsPicked(key, crate::app::Finishing::Relog { entry }, feelings) => {
+                let Some(item) = app.state.rows.iter().find(|r| r.item.key() == key).map(|r| r.item.clone()) else {
+                    return Ok(());
+                };
+                let note = item.planning.closing_note.clone().unwrap_or_default();
+                if entry {
+                    let header = format!("Your review of {}. Exit with an error (:cq in vim) to change nothing.", item.title);
+                    match editor::edit_note_from(terminal, &header, &note)? {
+                        editor::Note::BackedOut => app.state.notify("Nothing changed", false),
+                        editor::Note::Empty => app.relog(&key, feelings, item.planning.tend.minutes, None),
+                        editor::Note::Text(text) => app.relog(&key, feelings, item.planning.tend.minutes, Some(text)),
+                    }
+                } else {
+                    // The time leads the note, as when it was finished: `40m The water of life`.
+                    let time = item.planning.tend.minutes.map(|m| format!("{m}m ")).unwrap_or_default();
+                    let prefill = format!("{time}{note}").trim_end().to_string();
+                    let finishing = crate::app::Finishing::Relog { entry: false };
+                    app.state.pending = Some(crate::app::Pending { key, finishing, reached: None, minutes: None, feelings });
+                    self.modal = Some(Modal::input(InputPurpose::ChunkNote, prefill));
+                }
+            }
             Command::FeelingsPicked(key, finishing, feelings) => match finishing {
                 crate::app::Finishing::Chunk { .. } => {
                     app.state.pending = Some(crate::app::Pending { key, finishing, reached: None, minutes: None, feelings });
@@ -852,6 +885,7 @@ impl Ui {
                     }
                 }
                 crate::app::Finishing::Entry => self.review_note(app, terminal, &key, feelings)?,
+                crate::app::Finishing::Relog { .. } => unreachable!("matched above"),
             },
             Command::ChunkNote(text) => match app.state.pending.take() {
                 Some(crate::app::Pending { key, finishing: crate::app::Finishing::Chunk { .. }, feelings, .. }) => {
@@ -870,6 +904,10 @@ impl Ui {
                         tracing::info!(entry = %parent, "the session reached the end, so the entry's own finish follows");
                         self.modal = Some(Modal::feelings(&app.state, parent, crate::app::Finishing::Entry));
                     }
+                }
+                Some(crate::app::Pending { key, finishing: crate::app::Finishing::Relog { .. }, feelings, .. }) => {
+                    let (minutes, note) = crate::app::split_note(&text);
+                    app.relog(&key, feelings, minutes, note);
                 }
                 other => tracing::warn!(?other, "a note arrived with no chunk or session waiting for it: ignored"),
             },

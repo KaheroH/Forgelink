@@ -28,6 +28,9 @@ pub enum Finishing {
     Session { parent: String },
     /// The entry itself: the film, the book.
     Entry,
+    /// Already finished: `c` in the Diary, editing what was logged. `entry` for a film or book
+    /// (feelings and a review), else a chunk or session (feelings, then time and note).
+    Relog { entry: bool },
 }
 
 /// A chunk or session `d` is part-way through finishing, carried between its prompts.
@@ -638,6 +641,28 @@ impl App {
             if let Some((Some(p), field, _)) = progress {
                 tw.modify(p, &[format!("{field}:{to}")]).await?;
             }
+            Ok(message)
+        });
+    }
+
+    /// Rewrite what was logged on a finished chunk, session or entry: its feelings, time and
+    /// closing note, as `c` in the Diary edited them.
+    #[instrument(skip(self, note), fields(feelings = feelings.len(), note = note.is_some()))]
+    pub fn relog(&mut self, key: &str, feelings: Vec<String>, minutes: Option<u32>, note: Option<String>) {
+        let Some(item) = self.item(key).cloned() else {
+            return self.state.notify("Nothing selected", true);
+        };
+        let Some(uuid) = item.task_uuid() else { return };
+        info!(title = %item.title, ?minutes, "relogging a finished chunk or entry from the Diary");
+        self.patch(key, |i| {
+            i.planning.tend.feelings = feelings.clone();
+            i.planning.tend.minutes = minutes;
+            i.planning.closing_note = note.clone();
+        });
+        let message = format!("Updated {}", item.title);
+        let tw = self.tw.clone();
+        self.plan_write(async move {
+            tw.relog(uuid, &feelings, minutes, note.as_deref()).await?;
             Ok(message)
         });
     }
