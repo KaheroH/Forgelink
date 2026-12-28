@@ -114,6 +114,7 @@ pub fn task_item(task: Task) -> WorkItem {
             order: task.planorder,
             parent: task.forgeparent.clone().filter(|p| !p.is_empty()),
             completed,
+            started: local_date(&task.start).filter(|_| completed.is_none()),
             project_start: None,
             links: task
                 .annotations

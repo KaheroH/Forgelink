@@ -23,6 +23,17 @@ pub struct Saved {
     pub hidden_areas: BTreeSet<String>,
     /// Keyed by `WorkItem::key`.
     pub reviews: BTreeMap<String, Review>,
+    /// What the Lists pane shows (`v`).
+    pub lists: ListFilter,
+}
+
+/// The Lists pane's filter: types switched off (so a new type shows until you hide it), and
+/// whether finished and dropped entries show.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListFilter {
+    pub hidden_types: BTreeSet<String>,
+    pub done: bool,
 }
 
 impl Saved {

@@ -677,6 +677,30 @@ impl Taskwarrior {
         Ok(task.uuid)
     }
 
+    /// A new entry in progress repeating the finished `old`: its title, project, tags, type,
+    /// ref and media fields, less what `tend::lifecycle::carried` leaves behind (progress,
+    /// feelings, the action's state), with `tend_previous` naming `old`. One import.
+    #[instrument(skip(self), err)]
+    pub async fn again(&self, old: Uuid, trace: &str) -> Result<Uuid> {
+        let raw = self.raw(old).await?.with_context(|| format!("{old} is no longer in Taskwarrior"))?;
+        let from = raw.as_object().context("task export isn't an object")?;
+        let keep = |k: &str| {
+            matches!(k, "description" | "project" | "tags" | tend::uda::TYPE | tend::uda::REF) || tend::uda::MEDIA.iter().any(|(n, _, _)| *n == k)
+        };
+        let mut task: serde_json::Map<String, serde_json::Value> =
+            from.iter().filter(|(k, _)| keep(k) && tend::lifecycle::carried(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let uuid = Uuid::new_v4();
+        task.insert("uuid".into(), uuid.to_string().into());
+        task.insert("status".into(), "pending".into());
+        task.insert(tend::uda::STAGE.into(), tend::Stage::Task.as_str().into());
+        task.insert(tend::uda::PREVIOUS.into(), format!("{}{old}", crate::model::TASK_URL).into());
+        task.insert(tend::uda::TRACE.into(), trace.into());
+        debug!(%uuid, %old, fields = task.len(), "again: importing the new entry");
+        let json = serde_json::to_string(&serde_json::Value::Object(task))?;
+        self.journaled(uuid, true, self.run(&["import", "-"], Some(json.as_bytes()))).await?;
+        Ok(uuid)
+    }
+
     /// Create a task logged ad hoc, finished or not, in one import, so undo sees one created
     /// task. A finished one's `entry` is its `end`, so a day in the past reads as that day.
     #[instrument(skip(self, l), fields(uuid = %l.uuid, finished = l.end.is_some(), stage = ?l.stage, session = l.parent.is_some()), err)]
@@ -932,6 +956,10 @@ mod tests {
         assert_eq!(item.planning.estimate, Some(chrono::Duration::minutes(90)));
         assert_eq!(item.planning.order, Some(10.0));
         assert_eq!(item.planning.parent.as_deref(), Some("https://x/issues/12"));
+        assert_eq!(item.planning.started, None, "not started yet");
+        tw.start(uuid).await.unwrap();
+        let started = crate::forge::taskwarrior::task_item(tw.export(&[&uuid.to_string()]).await.unwrap().pop().unwrap());
+        assert_eq!(started.planning.started, Some(chrono::Local::now().date_naive()), "task start sets it");
 
         let later: NaiveDate = "2026-12-21".parse().unwrap();
         tw.edit(

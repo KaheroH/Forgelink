@@ -181,6 +181,9 @@ pub struct Planning {
     pub parent: Option<String>,
     /// The day it was finished, for a completed task. Such tasks only show as done on the plan.
     pub completed: Option<NaiveDate>,
+    /// The day it was started (`task start`), while it's active. Tracking time starts it too;
+    /// with time tracking off, `s` does only this.
+    pub started: Option<NaiveDate>,
     /// The day its forge project plans to start it (GitHub Projects' `Start date`). `P` puts
     /// it on the plan that day. Unlike `WorkItem::start_date`, it never hides the item.
     pub project_start: Option<NaiveDate>,
@@ -379,6 +382,7 @@ pub fn merge_duplicates(items: Vec<WorkItem>) -> Vec<WorkItem> {
                     let p = &mut existing.planning;
                     p.parent = p.parent.take().or(item.planning.parent);
                     p.completed = p.completed.or(item.planning.completed);
+                    p.started = p.started.or(item.planning.started);
                     p.project_start = p.project_start.or(item.planning.project_start);
                 }
             }

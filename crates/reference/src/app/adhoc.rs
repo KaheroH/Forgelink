@@ -309,6 +309,8 @@ impl App {
         };
         let resplit = if new.is_empty() { String::new() } else { format!(" · {} chunks again from {}", new.len(), split.span(reached + 1, reached + 1)) };
         let message = format!("{message}{resplit}");
+        // Reading or watching it means it's in progress: promoted or resumed first.
+        self.start(key);
         let tw = self.tw.clone();
         self.plan_write(async move {
             tw.create_logged(&session).await?;

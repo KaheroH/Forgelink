@@ -56,6 +56,13 @@ pub enum Modal {
         chosen: Vec<bool>,
         index: usize,
     },
+    /// `v` in Lists: each type (ticked when shown), then finished and dropped.
+    ListFilter {
+        /// A type's name with its count, or `None` for the finished-and-dropped switch.
+        options: Vec<(Option<String>, String)>,
+        chosen: Vec<bool>,
+        index: usize,
+    },
     /// The parent of task `from` (or `from` itself, when it has none), keyed by URL.
     Parent {
         item: String,
@@ -107,6 +114,21 @@ impl Modal {
         Modal::Feelings { key, finishing, options, chosen, index: 0 }
     }
 
+    /// The Lists filter picker on the current filter: every type Lists knows, with its open
+    /// and finished counts, then the finished-and-dropped switch.
+    pub fn list_filter(state: &AppState) -> Modal {
+        let filter = &state.saved.lists;
+        let mut options = vec![];
+        let mut chosen = vec![];
+        for (ty, open, done) in crate::ui::panes::lists::type_counts(state) {
+            options.push((Some(ty.clone()), format!("{ty}  {open} open · {done} finished or dropped")));
+            chosen.push(!filter.hidden_types.contains(&ty));
+        }
+        options.push((None, "finished and dropped entries".into()));
+        chosen.push(filter.done);
+        Modal::ListFilter { options, chosen, index: 0 }
+    }
+
     /// Handle a key. Returns the modal if it stays open, and the command the key produced.
     pub fn handle(self, key: KeyEvent, state: &mut AppState) -> (Option<Modal>, Option<Command>) {
         match self {
@@ -129,6 +151,13 @@ impl Modal {
                         chosen[index] = !chosen[index];
                         (stay(chosen, index), None)
                     }
+                    // Finishing an entry: Tab flips between finished and dropped.
+                    (KeyCode::Tab, _) if matches!(finishing, crate::app::Finishing::Entry { .. }) => {
+                        let crate::app::Finishing::Entry { dropped } = finishing else { unreachable!() };
+                        tracing::debug!(dropped = !dropped, "finishing: recorded as dropped or finished, flipped by hand");
+                        let modal = Modal::Feelings { key: item.clone(), finishing: crate::app::Finishing::Entry { dropped: !dropped }, options: options.clone(), chosen, index };
+                        (Some(modal), None)
+                    }
                     (_, Some(Action::Down)) if len > 0 => (stay(chosen, (index + 1) % len), None),
                     (_, Some(Action::Up)) if len > 0 => (stay(chosen, (index + len - 1) % len), None),
                     (KeyCode::Enter, _) => {
@@ -146,6 +175,30 @@ impl Modal {
                         (None, None)
                     }
                     _ => (stay(chosen, index), None),
+                }
+            }
+            Modal::ListFilter { options, mut chosen, index } => {
+                let len = options.len();
+                match (key.code, state.keys.action(&key)) {
+                    (KeyCode::Char(' '), _) => {
+                        chosen[index] = !chosen[index];
+                        (Some(Modal::ListFilter { options, chosen, index }), None)
+                    }
+                    (_, Some(Action::Down)) => (Some(Modal::ListFilter { options, chosen, index: (index + 1) % len }), None),
+                    (_, Some(Action::Up)) => (Some(Modal::ListFilter { options, chosen, index: (index + len - 1) % len }), None),
+                    (KeyCode::Enter, _) => {
+                        let mut filter = crate::store::ListFilter::default();
+                        for ((ty, _), on) in options.iter().zip(&chosen) {
+                            match ty {
+                                Some(t) if !on => drop(filter.hidden_types.insert(t.clone())),
+                                Some(_) => {}
+                                None => filter.done = *on,
+                            }
+                        }
+                        (None, Some(Command::ListFilterSet(filter)))
+                    }
+                    (KeyCode::Esc, _) | (_, Some(Action::Quit)) => (None, None),
+                    _ => (Some(Modal::ListFilter { options, chosen, index }), None),
                 }
             }
             Modal::LogPicker { options, index } => {
@@ -376,6 +429,12 @@ impl Modal {
                     lines.push(Line::styled("No feelings in [media] feelings – Enter goes on", theme::dim()));
                 }
                 lines.push(Line::default());
+                if let crate::app::Finishing::Entry { dropped } = finishing {
+                    let row = state.rows.iter().find(|r| r.item.key() == key);
+                    let at = row.and_then(|r| r.item.planning.fields.progress()).map(|p| format!(" at {p}")).unwrap_or_default();
+                    let (now, other) = if *dropped { (format!("dropped{at}"), "finished") } else { ("finished".to_string(), "dropped") };
+                    lines.push(Line::from(vec![Span::styled("as ", theme::dim()), Span::styled(now, if *dropped { theme::bad() } else { theme::good() }), Span::styled(format!(" · Tab: {other}"), theme::dim())]));
+                }
                 let esc = match finishing {
                     crate::app::Finishing::Relog { .. } => "changes nothing",
                     crate::app::Finishing::Log => "logs nothing",
@@ -392,6 +451,23 @@ impl Modal {
                     ),
                     rect,
                 );
+            }
+            Modal::ListFilter { options, chosen, index } => {
+                let mut lines: Vec<Line> = options
+                    .iter()
+                    .zip(chosen)
+                    .enumerate()
+                    .map(|(i, ((_, label), on))| {
+                        let mark = if *on { "[x] " } else { "[ ] " };
+                        let style = if i == *index { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                        Line::styled(format!("{mark}{label}"), style)
+                    })
+                    .collect();
+                lines.push(Line::default());
+                lines.push(Line::styled("Space toggles · Enter applies · Esc changes nothing", theme::dim()));
+                let rect = centered(area, 64, lines.len() as u16 + 2);
+                frame.render_widget(Clear, rect);
+                frame.render_widget(Paragraph::new(lines).block(Block::bordered().title(" Show in Lists ").border_style(theme::focus())), rect);
             }
             Modal::LogPicker { options, index } => {
                 let lines: Vec<Line> = options

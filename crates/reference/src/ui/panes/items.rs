@@ -165,6 +165,8 @@ impl Pane for Items {
                 let item = &row.item;
                 let marker = if state.is_tracking(item) {
                     Span::styled("⏱", theme::tracking())
+                } else if item.planning.started.is_some() {
+                    Span::styled("▶", theme::accent())
                 } else {
                     match state.deferred(item, today) {
                         Some(Deferred::Waiting) => Span::styled("◌", theme::dim()),

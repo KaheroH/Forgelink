@@ -216,6 +216,9 @@ fn marker(row: &Row, state: &AppState) -> Span<'static> {
     } else if parent_tracked {
         // Tracking the issue itself, from the Work view: its chunks are what it's made of.
         Span::styled("⏱ ", theme::dim())
+    } else if row.item.planning.started.is_some() {
+        // Started (`task start`) with no time running against it.
+        Span::styled("▶ ", theme::accent())
     } else {
         Span::raw("  ")
     }

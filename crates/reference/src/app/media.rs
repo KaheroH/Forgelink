@@ -26,8 +26,9 @@ pub enum Finishing {
     Chunk { parent: String },
     /// An open session (`Read Dune`) of the entry `parent`: no span until it's finished.
     Session { parent: String },
-    /// The entry itself: the film, the book.
-    Entry,
+    /// The entry itself: the film, the book. `dropped` records it as given up part-way
+    /// (`tend_outcome:dropped`); Tab in the feelings picker flips it.
+    Entry { dropped: bool },
     /// Already finished: `c` in the Diary, editing what was logged. `entry` for a film or book
     /// (feelings and a review), else a chunk or session (feelings, then time and note).
     Relog { entry: bool },
@@ -324,7 +325,18 @@ pub fn finishing(state: &AppState, item: &WorkItem) -> Option<Finishing> {
     let ty = item.planning.tend.ty.as_deref()?;
     // Listable types (the ones with an area) are the media; timer runs and follow-ups aren't.
     state.registry.types.get(ty)?.area.as_ref()?;
-    Some(Finishing::Entry)
+    Some(Finishing::Entry { dropped: drops(state, item) })
+}
+
+/// Whether finishing `item` now drops it: in progress or paused, short of a known end.
+pub fn drops(state: &AppState, item: &WorkItem) -> bool {
+    use tend::lifecycle::Phase;
+    if !matches!(item.planning.tend.phase(item.is_done()), Some(Phase::InProgress | Phase::Paused)) {
+        return false;
+    }
+    let split = split_of(state, item);
+    let (done, total) = split.map_or((0, None), |s| progress_of(item, s));
+    tend::lifecycle::drops(split, done, total)
 }
 
 /// The prompt for `b` on a media entry: what's left and in what unit, or why it can't split.
@@ -488,6 +500,7 @@ impl App {
         );
         // The weekdays go on each chunk, so `J` can split again on the same ones.
         let text = (!weekdays.is_empty()).then(|| days_text(&weekdays));
+        self.start(key);
         let tw = self.tw.clone();
         self.plan_write(async move {
             for uuid in old {
@@ -527,6 +540,7 @@ impl App {
         info!(title = %item.title, days = %text, %day, replaced = old.len(), "open sessions: one on the next matching day, the rest made as each is finished");
         let task = self.session_task(&item, split, day);
         let message = format!("{}: open sessions {}, the first on {}", item.title, on_days(days), day.format("%a %d %b"));
+        self.start(key);
         let tw = self.tw.clone();
         self.plan_write(async move {
             for uuid in old {
@@ -726,26 +740,35 @@ impl App {
     /// Finish an entry: feelings and the review note on it, then `task done`. Its unfinished
     /// chunks and sessions are deleted, since they plan reading or watching that's over.
     #[instrument(skip(self, note), fields(feelings = feelings.len(), note = note.is_some()))]
-    pub fn finish_entry(&mut self, key: &str, feelings: Vec<String>, note: Option<String>) {
+    pub fn finish_entry(&mut self, key: &str, feelings: Vec<String>, note: Option<String>, dropped: bool) {
         let Some(item) = self.item(key).cloned() else {
             return self.state.notify("Nothing selected", true);
         };
         let Some(uuid) = item.task_uuid() else { return };
         let leftover = self.open_chunks(key);
-        info!(title = %item.title, leftover = leftover.len(), "finishing a media entry with its feelings and note, deleting its unfinished chunks and sessions");
+        info!(title = %item.title, leftover = leftover.len(), dropped, "finishing a media entry with its feelings and note, deleting its unfinished chunks and sessions");
         self.patch(key, |i| {
             i.planning.completed = Some(Local::now().date_naive());
             i.state = "closed".into();
             i.planning.tend.feelings = feelings.clone();
+            i.planning.tend.dropped = dropped;
         });
+        let verb = if dropped { "Dropped" } else { "Finished" };
         let message = match feelings.is_empty() {
-            true => format!("Finished {}", item.title),
-            false => format!("Finished {} – {}", item.title, feelings.join(", ")),
+            true => format!("{verb} {}", item.title),
+            false => format!("{verb} {} – {}", item.title, feelings.join(", ")),
         };
         let tw = self.tw.clone();
         self.plan_write(async move {
+            let mut changes = vec![];
             if !feelings.is_empty() {
-                tw.modify(uuid, &[format!("feelings:{}", feelings.join(","))]).await?;
+                changes.push(format!("feelings:{}", feelings.join(",")));
+            }
+            if dropped {
+                changes.push(format!("{}:{}", tend::uda::OUTCOME, tend::uda::DROPPED));
+            }
+            if !changes.is_empty() {
+                tw.modify(uuid, &changes).await?;
             }
             if let Some(note) = &note {
                 tw.annotate(uuid, note).await?;

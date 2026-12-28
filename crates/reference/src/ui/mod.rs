@@ -16,7 +16,7 @@ mod keys;
 mod launch;
 pub mod layout;
 mod modal;
-mod panes;
+pub(crate) mod panes;
 mod term;
 mod textbox;
 mod theme;
@@ -157,6 +157,11 @@ pub enum Command {
     TriageTo(String, Option<String>),
     Promote,
     Retry,
+    Pause,
+    Unmark,
+    /// The Lists filter picker.
+    ListFilter,
+    ListFilterSet(crate::store::ListFilter),
     /// Ask for a note to jot into the inbox.
     Jot,
     JotSave(String),
@@ -462,20 +467,21 @@ impl Ui {
 
     /// The review note for a finished entry, in `$EDITOR`, like a tasting note: empty finishes
     /// it without one, and backing out keeps it open.
-    fn review_note(&mut self, app: &mut App, terminal: &mut DefaultTerminal, key: &str, feelings: Vec<String>) -> Result<()> {
+    fn review_note(&mut self, app: &mut App, terminal: &mut DefaultTerminal, key: &str, feelings: Vec<String>, dropped: bool) -> Result<()> {
         let title = app.state.rows.iter().find(|r| r.item.key() == key).map(|r| r.item.title.clone()).unwrap_or_default();
         let felt = if feelings.is_empty() { String::new() } else { format!(" ({})", feelings.join(", ")) };
         let header = format!(
-            "How was {title}{felt}? What stayed with you.\n\
-             Leave it empty to finish without a note. Exit with an error (:cq in vim) to keep it open."
+            "How was {title}{felt}{}? What stayed with you.\n\
+             Leave it empty to finish without a note. Exit with an error (:cq in vim) to keep it open.",
+            if dropped { ", dropped" } else { "" }
         );
         match editor::edit_note(terminal, &header)? {
             editor::Note::BackedOut => {
                 tracing::info!(%key, "review note backed out, so the entry stays open");
                 app.state.notify(format!("{title} left open"), false);
             }
-            editor::Note::Empty => app.finish_entry(key, feelings, None),
-            editor::Note::Text(note) => app.finish_entry(key, feelings, Some(note)),
+            editor::Note::Empty => app.finish_entry(key, feelings, None, dropped),
+            editor::Note::Text(note) => app.finish_entry(key, feelings, Some(note), dropped),
         }
         Ok(())
     }
@@ -873,6 +879,18 @@ impl Ui {
                     app.retry(&key)
                 }
             }
+            Command::Pause => {
+                if let Some(key) = selected_key(app) {
+                    app.toggle_pause(&key)
+                }
+            }
+            Command::Unmark => {
+                if let Some(key) = selected_key(app) {
+                    app.unmark(&key)
+                }
+            }
+            Command::ListFilter => self.modal = Some(Modal::list_filter(&app.state)),
+            Command::ListFilterSet(filter) => app.set_list_filter(filter),
             Command::Jot => self.modal = Some(Modal::input(InputPurpose::Jot, String::new())),
             Command::JotSave(text) => app.jot(&text),
             Command::SelectApp(name) => app.state.app_selected = Some(name),
@@ -1052,14 +1070,14 @@ impl Ui {
                         tracing::info!(%key, "timed session: the note came with the time, so no note prompt");
                         let (Some(reached), crate::app::Finishing::Session { parent }) = (p.reached, p.finishing) else { return Ok(()) };
                         if app.finish_session(&key, reached, p.minutes, feelings, p.note.filter(|n| !n.is_empty())) {
-                            self.modal = Some(Modal::feelings(&app.state, parent, crate::app::Finishing::Entry));
+                            self.modal = Some(Modal::feelings(&app.state, parent, crate::app::Finishing::Entry { dropped: false }));
                         }
                     } else if let Some(p) = app.state.pending.as_mut().filter(|p| p.key == key) {
                         p.feelings = feelings;
                         self.modal = Some(Modal::input(InputPurpose::ChunkNote, String::new()));
                     }
                 }
-                crate::app::Finishing::Entry => self.review_note(app, terminal, &key, feelings)?,
+                crate::app::Finishing::Entry { dropped } => self.review_note(app, terminal, &key, feelings, dropped)?,
                 crate::app::Finishing::Relog { .. } | crate::app::Finishing::Log => unreachable!("matched above"),
             },
             Command::ChunkNote(text) => match app.state.pending.take() {
@@ -1078,7 +1096,7 @@ impl Ui {
                     let note = Some(text.trim().to_string()).filter(|t| !t.is_empty());
                     if app.finish_session(&key, reached, minutes, feelings, note) {
                         tracing::info!(entry = %parent, "the session reached the end, so the entry's own finish follows");
-                        self.modal = Some(Modal::feelings(&app.state, parent, crate::app::Finishing::Entry));
+                        self.modal = Some(Modal::feelings(&app.state, parent, crate::app::Finishing::Entry { dropped: false }));
                     }
                 }
                 Some(crate::app::Pending { key, finishing: crate::app::Finishing::Relog { .. }, feelings, .. }) => {
@@ -1091,7 +1109,7 @@ impl Ui {
                         (None, Some(reached)) => {
                             if app.log_progress(&key, reached, minutes, log.day, feelings, note) {
                                 tracing::info!(entry = %key, "ad hoc progress reached the end, so the entry's own finish follows");
-                                self.modal = Some(Modal::feelings(&app.state, key, crate::app::Finishing::Entry));
+                                self.modal = Some(Modal::feelings(&app.state, key, crate::app::Finishing::Entry { dropped: false }));
                             }
                         }
                         (Some(ty), _) => app.log_new(ty, &log.title, log.day, reached, minutes, feelings, note),

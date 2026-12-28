@@ -192,6 +192,16 @@ impl AppState {
         item.planning.fields.progress()
     }
 
+    /// Whether anything was logged on a media entry: progress, or a finished chunk or session.
+    /// Unmark pauses a started entry, and Lists shows in-progress ones not begun apart.
+    pub fn entry_started(&self, item: &WorkItem) -> bool {
+        let progress = ["page", "episode", "played"].iter().any(|k| item.planning.fields.get(k).and_then(|v| v.parse::<u32>().ok()).is_some_and(|n| n > 0));
+        progress
+            || self.rows.iter().any(|r| {
+                r.item.planning.parent.as_deref() == Some(item.key()) && r.item.is_done() && (r.item.planning.tend.span.is_some() || r.item.planning.tend.days.is_some())
+            })
+    }
+
     pub fn area_hidden(&self, name: &str) -> bool {
         self.saved.hidden_areas.contains(name)
     }
@@ -963,6 +973,18 @@ impl App {
         self.state.fix_selection();
         let what = if hidden { "hidden" } else { "shown" };
         self.state.notify(format!("{name} {what}"), false);
+    }
+
+    /// `v` in Lists: which types and phases show. Saved, like hidden forges.
+    pub fn set_list_filter(&mut self, filter: crate::store::ListFilter) {
+        info!(hidden = ?filter.hidden_types, done = filter.done, "lists filter set: hidden types and whether finished and dropped entries show");
+        let n = filter.hidden_types.len();
+        let done = if filter.done { "finished and dropped shown" } else { "finished and dropped hidden" };
+        self.state.saved.lists = filter;
+        self.save();
+        self.state.fix_selection();
+        let types = if n == 0 { "every type".to_string() } else { format!("{n} types hidden") };
+        self.state.notify(format!("Lists: {types}, {done}"), false);
     }
 
     fn save(&mut self) {

@@ -1,10 +1,12 @@
 //! forgelink's side of tend: the task UDAs tend uses, the registry of apps and task types, and
 //! the state of each app's systemd units for the Directory.
 //!
-//! A tend task moves inbox → list → task (`tend_stage`). Inbox and list tasks stay off the plan
-//! and the items list: they're things wanted some day, not work. Promoting a list item (`+`)
-//! makes it a task, and the dispatcher on htpc runs its type's action (requesting a film from
-//! Radarr, fetching a paper), writing `tend_state` and `tend_status` back.
+//! A tend task moves inbox → list → task (`tend_stage`), and on to paused and back. Inbox, list
+//! and paused tasks stay off the plan and the items list: they're things wanted some day, or set
+//! aside, not work. Triaging into a list runs the type's lookup on htpc (fields only). Promoting
+//! a list item (`+`) puts it in progress, and the dispatcher runs its type's action (requesting a
+//! film from Radarr, fetching a paper), writing `tend_state` and `tend_status` back. The moves
+//! between phases are `tend::lifecycle`'s.
 
 use std::collections::BTreeMap;
 
@@ -47,6 +49,15 @@ pub struct Uda {
     /// On a finished session or chunk: the minutes it took, when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tend_minutes: Option<f64>,
+    /// When the dispatcher first ran the action, as `task export` writes a date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tend_acted: Option<String>,
+    /// `dropped` on an entry finished before its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tend_outcome: Option<String>,
+    /// On an entry read or watched again: the earlier one's key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tend_previous: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +81,12 @@ pub struct Info {
     pub minutes: Option<u32>,
     pub overview: String,
     pub feelings: Vec<String>,
+    /// Whether the action has run once (`tend_acted`), so promoting again keeps its state.
+    pub acted: bool,
+    /// Finished part-way (`tend_outcome:dropped`).
+    pub dropped: bool,
+    /// The finished entry this one repeats (`task:<uuid>`).
+    pub previous: Option<String>,
 }
 
 impl Info {
@@ -90,14 +107,23 @@ impl Info {
             minutes: whole(u.tend_minutes),
             overview: u.overview.clone().unwrap_or_default(),
             feelings: split_feelings(u.feelings.as_deref().unwrap_or_default()),
+            acted: some(&u.tend_acted).is_some(),
+            dropped: u.tend_outcome.as_deref() == Some(tend::uda::DROPPED),
+            previous: some(&u.tend_previous),
         }
     }
 
-    /// Inbox notes, list items and entries logged ad hoc aren't planned work: they stay off the
-    /// plan and the items list, and show in the Inbox and Lists panes instead. One you've put on
-    /// a day (`x` then `p`) is planned, so it shows on that day without being promoted.
+    /// Where a media entry stands, given whether it's finished.
+    pub fn phase(&self, done: bool) -> Option<tend::lifecycle::Phase> {
+        tend::lifecycle::Phase::of(self.stage, done, self.dropped.then_some(tend::uda::DROPPED))
+    }
+
+    /// Inbox notes, list items, paused entries (and their held chunks) and entries logged ad hoc
+    /// aren't planned work: they stay off the plan and the items list, and show in the Inbox and
+    /// Lists panes instead. One you've put on a day (`x` then `p`) is planned, so it shows on
+    /// that day without being promoted.
     pub fn on_plan(&self, scheduled: bool) -> bool {
-        scheduled || !matches!(self.stage, Some(Stage::Inbox | Stage::List | Stage::Logged))
+        scheduled || !matches!(self.stage, Some(Stage::Inbox | Stage::List | Stage::Paused | Stage::Logged))
     }
 
     pub fn is_tend(&self) -> bool {

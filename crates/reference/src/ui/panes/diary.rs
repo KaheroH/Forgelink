@@ -1,6 +1,7 @@
 //! The media diary: every finished film, series, book, paper or album, and every finished chunk
 //! of one (`pp. 101–200`), newest first, by month, with the feelings and note logged as it was
-//! finished. `stats` (Stats pane) is the same events counted by month.
+//! finished. An entry dropped part-way is marked `✗` with how far it got. `stats` (Stats pane)
+//! is the same events counted by month, dropped apart from finished.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +26,8 @@ pub struct Event<'a> {
     /// The entry's type (`film`, `book`): the chunk's parent's, for a chunk.
     pub ty: String,
     pub chunk: bool,
+    /// An entry given up part-way (`tend_outcome:dropped`).
+    pub dropped: bool,
     pub split: Option<Split>,
     /// Pages or episodes this event covers (see `events`).
     pub amount: u32,
@@ -75,7 +78,7 @@ pub fn events(state: &AppState) -> Vec<Event<'_>> {
             Some(Split::Pages) => read_minutes(state, parent, amount, row.item.planning.tend.minutes),
             _ => 0.0,
         };
-        out.push(Event { row, day, ty, chunk: true, split, amount, minutes, read });
+        out.push(Event { row, day, ty, chunk: true, dropped: false, split, amount, minutes, read });
     }
     for row in &state.rows {
         let Some(day) = row.item.planning.completed else { continue };
@@ -84,22 +87,24 @@ pub fn events(state: &AppState) -> Vec<Event<'_>> {
         }
         let Some(ty) = media_type(state, row) else { continue };
         let split = state.registry.types.get(&ty).and_then(|t| t.split);
+        let dropped = row.item.planning.tend.dropped;
         // A game counts only its played sessions: finishing one isn't playing its time to beat.
+        // A dropped entry counts up to where it got, not its end.
         let amount = split
             .filter(|s| *s != Split::Time)
-            .and_then(|s| number(row, s.fields().1))
-            .map_or(0, |total| total.saturating_sub(chunked.get(row.item.key()).copied().unwrap_or(0)));
+            .and_then(|s| number(row, if dropped { s.fields().0 } else { s.fields().1 }))
+            .map_or(0, |upto| upto.saturating_sub(chunked.get(row.item.key()).copied().unwrap_or(0)));
         let area = state.registry.types.get(&ty).and_then(|t| t.area.clone()).unwrap_or_default();
         let minutes = match split {
             Some(Split::Episodes) => number(row, "runtime").unwrap_or(0) * amount,
-            None if area == "watching" => number(row, "runtime").unwrap_or(0),
+            None if area == "watching" && !dropped => number(row, "runtime").unwrap_or(0),
             _ => 0,
         };
         let read = match split {
             Some(Split::Pages) if amount > 0 => read_minutes(state, row, amount, None),
             _ => 0.0,
         };
-        out.push(Event { row, day, ty, chunk: false, split, amount, minutes, read });
+        out.push(Event { row, day, ty, chunk: false, dropped, split, amount, minutes, read });
     }
     out.sort_by(|a, b| b.day.cmp(&a.day).then_with(|| a.row.item.title.cmp(&b.row.item.title)));
     out
@@ -127,6 +132,10 @@ fn line(e: &Event) -> Line<'static> {
         Span::styled(format!("{:<8}", e.ty), if e.chunk { theme::dim() } else { theme::accent() }),
         Span::raw(item.title.clone()),
     ];
+    if e.dropped {
+        let at = item.planning.fields.progress().map(|p| format!(" at {p}")).unwrap_or_default();
+        spans.push(Span::styled(format!("  ✗ dropped{at}"), theme::bad()));
+    }
     let feelings = &item.planning.tend.feelings;
     if !feelings.is_empty() {
         spans.push(Span::styled(format!("  · {}", feelings.join(", ")), theme::warn()));
@@ -150,14 +159,16 @@ fn listing(state: &AppState) -> Listing {
         if month != Some(m) {
             month = Some(m);
             let this: Vec<&Event> = events[i..].iter().take_while(|x| month_of(x.day) == m).collect();
-            let entries = this.iter().filter(|x| !x.chunk).count();
-            let chunks = this.len() - entries;
+            let entries = this.iter().filter(|x| !x.chunk && !x.dropped).count();
+            let dropped = this.iter().filter(|x| x.dropped).count();
+            let chunks = this.iter().filter(|x| x.chunk).count();
+            let dropped = if dropped > 0 { format!(" · {dropped} dropped") } else { String::new() };
             if !l.lines.is_empty() {
                 l.push(Line::default());
             }
             l.push(Line::from(vec![
                 Span::styled(m.format("%B %Y").to_string(), theme::key()),
-                Span::styled(format!(" · {entries} finished · {}", sessions(chunks)), theme::dim()),
+                Span::styled(format!(" · {entries} finished{dropped} · {}", sessions(chunks)), theme::dim()),
             ]));
         }
         l.pick(line(e), e.row.item.key());
@@ -172,8 +183,11 @@ impl Pane for Diary {
 
     fn title(&self, state: &AppState) -> String {
         let events = events(state);
-        let entries = events.iter().filter(|e| !e.chunk).count();
-        format!("Diary · {entries} finished · {}", sessions(events.len() - entries))
+        let entries = events.iter().filter(|e| !e.chunk && !e.dropped).count();
+        let dropped = events.iter().filter(|e| e.dropped).count();
+        let chunks = events.iter().filter(|e| e.chunk).count();
+        let dropped = if dropped > 0 { format!(" · {dropped} dropped") } else { String::new() };
+        format!("Diary · {entries} finished{dropped} · {}", sessions(chunks))
     }
 
     fn render(&mut self, frame: &mut Frame, area: Rect, state: &AppState) {

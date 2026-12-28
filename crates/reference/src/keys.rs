@@ -93,8 +93,15 @@ pub enum Action {
     ToggleFlow,
     /// Inbox: make the selected note a typed list item or a plain task.
     Triage,
-    /// Make the selected list item a task, so the dispatcher acts on it.
+    /// Put the selected list item in progress (the dispatcher acts on it), resume a paused
+    /// one, or read or watch a finished one again.
     Promote,
+    /// Lists: pause an entry in progress, or resume a paused one.
+    Pause,
+    /// Lists: unmark an entry in progress: back to the list, or paused once started.
+    Unmark,
+    /// Lists: pick which types and phases show.
+    ListFilter,
     /// Run a tend task's action again (after it failed, say).
     Retry,
     /// Directory: open the selected app, over ssh when it runs elsewhere.
@@ -191,6 +198,9 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::Triage, &["m"]),
     (Action::Promote, &["+"]),
     (Action::Retry, &["!"]),
+    (Action::Pause, &["z"]),
+    (Action::Unmark, &["-"]),
+    (Action::ListFilter, &["v"]),
     (Action::Launch, &["l"]),
     (Action::Jot, &["w"]),
     (Action::LogAdHoc, &["J"]),

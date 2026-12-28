@@ -28,6 +28,8 @@ pub struct Stats {
 #[derive(Default, Debug, PartialEq)]
 pub struct Month {
     pub finished: BTreeMap<String, usize>,
+    /// Entries dropped part-way, by type.
+    pub dropped: BTreeMap<String, usize>,
     pub pages: u32,
     pub episodes: u32,
     /// Minutes played: games' finished sessions.
@@ -41,7 +43,9 @@ pub fn months(events: &[Event]) -> BTreeMap<std::cmp::Reverse<NaiveDate>, Month>
     let mut out: BTreeMap<std::cmp::Reverse<NaiveDate>, Month> = BTreeMap::new();
     for e in events {
         let m = out.entry(std::cmp::Reverse(month_of(e.day))).or_default();
-        if !e.chunk {
+        if e.dropped {
+            *m.dropped.entry(e.ty.clone()).or_default() += 1;
+        } else if !e.chunk {
             *m.finished.entry(e.ty.clone()).or_default() += 1;
         }
         match e.split {
@@ -62,6 +66,14 @@ pub fn months(events: &[Event]) -> BTreeMap<std::cmp::Reverse<NaiveDate>, Month>
 /// `2 film · 1 book`
 fn finished(m: &Month) -> String {
     m.finished.iter().map(|(t, n)| format!("{n} {t}")).collect::<Vec<_>>().join(" · ")
+}
+
+/// `1 book`: dropped, `–` for none.
+fn dropped(m: &Month) -> String {
+    if m.dropped.is_empty() {
+        return "–".into();
+    }
+    m.dropped.iter().map(|(t, n)| format!("{n} {t}")).collect::<Vec<_>>().join(" · ")
 }
 
 /// The three most logged, most first: `moved 3 · tense 2 · curious 1`.
@@ -111,6 +123,7 @@ impl Pane for Stats {
             let row = TableRow::new(vec![
                 Cell::from(month.format("%b %Y").to_string()),
                 Cell::from(finished(m)),
+                Cell::from(Span::styled(dropped(m), theme::bad())),
                 Cell::from(count(m.pages)),
                 Cell::from(count(m.episodes)),
                 Cell::from(hours(f64::from(m.minutes))),
@@ -120,11 +133,12 @@ impl Pane for Stats {
             ]);
             if Some(*month) == selected_month && i == at { row.style(theme::range()) } else { row }
         });
-        let header = TableRow::new(["month", "finished", "pages", "eps", "watch h", "read h", "play h", "felt most"])
+        let header = TableRow::new(["month", "finished", "dropped", "pages", "eps", "watch h", "read h", "play h", "felt most"])
             .style(theme::dim().add_modifier(Modifier::BOLD));
         let widths = [
             Constraint::Length(8),
             Constraint::Fill(2),
+            Constraint::Fill(1),
             Constraint::Length(5),
             Constraint::Length(4),
             Constraint::Length(7),

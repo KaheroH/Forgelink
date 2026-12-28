@@ -71,7 +71,7 @@ Nothing is synced up front. A task is created the first time I start tracking or
 
 Dates keep in step after that: every refresh copies the forge's start and due dates onto tasks that already exist. The forge wins when it has a date. When it has none, the task is left alone, so a date you set yourself survives. Only GitLab has these dates. Its REST API has returned `start_date` on issues since 18.x.
 
-Items whose start date is ahead are hidden from the list until that day, the way `wait` hides a task. `W` shows them, marked `◌`.
+Items whose start date is ahead are hidden from the list until that day, the way `wait` hides a task. `W` shows them, marked `◌`. The item being tracked is marked `⏱` in the items list and on the plan, and a task that's started (`task start`, so it has a `start` date) with no time running against it is marked `▶`. The detail pane shows the day it was started.
 
 forgelink defines the UDA on the command line with `rc.` overrides, so no `.taskrc` change is required. To see the URL in `task` reports as well, add:
 
@@ -183,11 +183,19 @@ layout = { split = "row", children = [{ pane = "done", weight = 3 }, { pane = "d
 forgelink is tend's front end (https://github.com/KaheroH/tend). Four panes read tend's UDAs and registry:
 
 - `inbox`: notes jotted on the phone or with `w`. `m` triages one into a type (or a plain task).
-- `lists`: list items and promoted tasks, grouped by type, each with its action's state and status. `+` promotes a list item, so the dispatcher acts on it, and `!` retries a failed or stuck one.
+- `lists`: media entries grouped by type, and within a type in progress (`▸`, with the action's state and status), in progress with nothing logged yet (`▹`: no progress and no finished chunk or session), paused (`‖`), then listed (`○`). Each type's header counts them apart (`1 in progress · 2 not begun · 4 listed`). `v` picks which types show and whether finished (`✓`) and dropped (`✗`) entries do too; the choice is saved in the state file. `+` promotes a list item (the dispatcher acts on it), resumes a paused one, or starts a finished one again, `z` pauses and resumes, `-` unmarks, and `!` retries a failed or stuck action.
 - `directory`: every app in `~/.config/tend/registry.toml`, with its host, its units' health, and its types' counts.
 - `app`: the selected app's units (state, next and last run), its types and their commands. `l` opens the app, through `ssh -t <host>` when it runs elsewhere, and forgelink takes the terminal back when it exits.
 
-Items on the `inbox` or `list` stage stay off the plan until they're promoted or dropped on a day (`x`, then `p`). The rows show the fields the action stored in short (`p. 142/604`, `ep. 6/19`, `1995 · 170 min`). The detail pane shows a tend item's type, stage, action state, status, ref and file, its fields, the overview, the span a chunk covers and what you felt.
+Items on the `inbox`, `list` or `paused` stage stay off the plan until they're promoted or dropped on a day (`x`, then `p`). Triage runs the type's lookup on htpc, so a list item has its fields before it's begun. The rows show the fields in short (`p. 142/604`, `ep. 6/19`, `1995 · 170 min`). The detail pane shows a tend item's type, stage (and phase), action state, status, ref and file, whether the action has run, the entry it repeats, its fields, the overview, the span a chunk covers and what you felt.
+
+How an entry moves between phases is `tend::lifecycle` (see tend's README):
+
+- `+` on a list item puts it in progress. The state is cleared only while the action has never run (`tend_acted`), so promoting again after an unmark doesn't request it twice. `b` or `J` on a listed entry promotes it first, and on a paused one resumes it.
+- `z` pauses an entry in progress: it and its open chunks and sessions are unscheduled, and the chunks are held at `tend_stage:paused`, off the plan. `z` (or `+`) again resumes it, with the chunks back from today in span order on their weekdays.
+- `-` unmarks an entry in progress: back to the list when nothing was logged on it (its unstarted chunks deleted), else paused.
+- `d` on an entry short of its known end (p. 143 of 428) drops it: the same feelings and review as finishing, with `tend_outcome:dropped`. Tab in the feelings picker flips between finished and dropped. The Diary marks a dropped entry `✗ dropped at p. 143/428` and counts only the pages it got through; Stats has a dropped column.
+- `+` on a finished or dropped entry starts it again: a new entry in progress with the work's fields (not the progress or feelings) and `tend_previous` naming the old one, which stays in the Diary.
 
 ### Tracking what you watch, hear and read
 
@@ -243,8 +251,8 @@ A layout with the lists and the directory:
 [[view]]
 name = "Lists"
 layout = { split = "row", children = [
-  { split = "column", weight = 3, children = [{ pane = "inbox", weight = 1 }, { pane = "lists", weight = 2 }] },
-  { pane = "detail", weight = 2 },
+  { pane = "lists", weight = 2 },
+  { split = "column", weight = 1, children = [{ pane = "detail", weight = 2 }, { pane = "inbox", weight = 1 }] },
 ] }
 
 [[view]]
@@ -313,7 +321,9 @@ L        link the task to docs (URL, then title)
 w        jot into the tend inbox                   m     triage the selected note
 J        (diary, lists) log something watched, read or played ad hoc
 y        (lists) add to a list, or define a list type   Y     edit the selected list item
-+        promote a list item                       !     retry its action
++        promote, resume, or start again           !     retry its action
+z        (lists) pause / resume                    -     (lists) unmark in progress
+v        (lists) filter types, show finished and dropped
 l        (directory, app) open the app
 M-1..9   switch view (bare digits are a count)      Tab   next pane
 [ / ]    previous / next view                       C-h C-n C-e C-i  focus the pane left / below / above / right

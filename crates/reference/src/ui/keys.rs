@@ -152,8 +152,11 @@ const HELP: &[(&[Action], &str)] = &[
     ),
     (
         &[Action::Promote],
-        "lists: promote the item to a task (its type's action runs on htpc)",
+        "lists: put the item in progress (its type's action runs on htpc), resume it, or start a finished one again",
     ),
+    (&[Action::Pause], "lists: pause the entry in progress, or resume it"),
+    (&[Action::Unmark], "lists: unmark in progress (back to the list, or paused once started)"),
+    (&[Action::ListFilter], "lists: choose the types and phases shown"),
     (&[Action::Retry], "run a tend task's action again"),
     (
         &[Action::Launch],
@@ -245,6 +248,8 @@ pub fn global(action: Action) -> Option<Command> {
         Action::Triage => Command::TriageSelected,
         Action::Promote => Command::Promote,
         Action::Retry => Command::Retry,
+        Action::Pause => Command::Pause,
+        Action::Unmark => Command::Unmark,
         Action::Jot => Command::Jot,
         _ => return None,
     })

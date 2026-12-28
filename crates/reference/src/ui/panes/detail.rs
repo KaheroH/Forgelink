@@ -85,6 +85,10 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
     } else if let Some(scheduled) = item.planning.scheduled {
         lines.push(field("do on", day(scheduled)));
     }
+    if let Some(started) = item.planning.started {
+        let tracking = if state.is_tracking(item) { ", tracking now" } else { "" };
+        lines.push(field("started", Span::styled(format!("{}{tracking}", day(started)), theme::accent())));
+    }
     if let Some(estimate) = item.planning.estimate {
         lines.push(field("estimate", format_estimate(estimate)));
     }
@@ -95,7 +99,21 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
             lines.push(field("type", format!("{ty} ({app})")));
         }
         if let Some(stage) = tend.stage {
-            lines.push(field("stage", stage.to_string()));
+            let phase = tend
+                .phase(item.is_done())
+                .filter(|_| tend.ty.is_some())
+                .map(|p| tend::lifecycle::Group::of(p, state.entry_started(item)).label())
+                .filter(|label| *label != stage.as_str())
+                .map(|label| format!(" ({label})"))
+                .unwrap_or_default();
+            lines.push(field("stage", format!("{stage}{phase}")));
+        }
+        if tend.acted {
+            lines.push(field("acted", "yes"));
+        }
+        if let Some(prev) = &tend.previous {
+            let when = state.rows.iter().find(|r| r.item.key() == prev).and_then(|r| r.item.planning.completed.map(|d| format!(", finished {d}")));
+            lines.push(field("again of", format!("{prev}{}", when.unwrap_or_default())));
         }
         if let Some(st) = tend.state {
             lines.push(field("action", st.to_string()));
