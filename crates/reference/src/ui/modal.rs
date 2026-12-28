@@ -35,7 +35,12 @@ pub enum Modal {
         placement: Placement,
         index: usize,
     },
-    Help,
+    /// `?`: the keys for the panes in `view` (`panes`, by name), or with `all`, every key.
+    Help {
+        view: String,
+        panes: Vec<String>,
+        all: bool,
+    },
     /// Choose a type for inbox note `key`: `(type, label)`, `None` being a plain task.
     TypePicker {
         key: String,
@@ -140,7 +145,12 @@ impl Modal {
                     (None, None)
                 }
             },
-            Modal::Help => (None, None),
+            // `?` again switches between this view's keys and all of them; anything else closes.
+            Modal::Help { view, panes, all } if state.keys.action(&key) == Some(Action::Help) => {
+                tracing::debug!(%view, all = !all, "help: switched between this view's keys and every key");
+                (Some(Modal::Help { view, panes, all: !all }), None)
+            }
+            Modal::Help { .. } => (None, None),
             Modal::Feelings { key: item, finishing, options, mut chosen, index } => {
                 let len = chosen.len();
                 let stay = |chosen, index| {
@@ -545,12 +555,15 @@ impl Modal {
                     rect,
                 );
             }
-            Modal::Help => {
-                let lines: Vec<Line> = help_entries(&state.keys)
+            Modal::Help { view, panes, all } => {
+                let names: Vec<&str> = panes.iter().map(String::as_str).collect();
+                let entries = help_entries(&state.keys, (!*all).then_some(names.as_slice()));
+                let key_width = entries.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0) + 2;
+                let lines: Vec<Line> = entries
                     .into_iter()
                     .map(|(keys, what)| {
                         Line::from(vec![
-                            Span::styled(format!("{keys:<14}"), theme::key()),
+                            Span::styled(format!("{keys:<key_width$}"), theme::key()),
                             Span::raw(what),
                         ])
                     })
@@ -562,9 +575,19 @@ impl Modal {
                     1
                 };
                 let per_column = lines.len().div_ceil(columns);
-                let rect = centered(area, 45 * columns as u16, per_column as u16 + 2);
+                // As wide as the longest line (and the title), so descriptions aren't cut short.
+                let widest = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 1;
+                let help = state.keys.labels(&[Action::Help]);
+                let title_width = (format!(" Keys in {view} · {help} every key · any other key closes ").chars().count() + 2) as u16;
+                let width = (widest * columns as u16 + 2).max(title_width).min(area.width);
+                // `centered` takes a percentage of the area's width.
+                let rect = centered(area, (width * 100).div_ceil(area.width.max(1)), per_column as u16 + 2);
+                let title = match all {
+                    true => format!(" Every key · {help} this view's only · any other key closes "),
+                    false => format!(" Keys in {view} · {help} every key · any other key closes "),
+                };
                 let block = Block::bordered()
-                    .title(" Keys (any key closes) ")
+                    .title(title)
                     .border_style(theme::focus());
                 let inner = block.inner(rect);
                 frame.render_widget(Clear, rect);

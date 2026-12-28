@@ -819,7 +819,12 @@ impl Ui {
                     app.state.set_area_filter(None);
                 }
             }
-            Command::Help => self.modal = Some(Modal::Help),
+            Command::Help => {
+                let view = &self.views[self.current];
+                let panes = view.pane_names();
+                tracing::debug!(view = %view.name, ?panes, "help: the keys for this view's panes");
+                self.modal = Some(Modal::Help { view: view.name.clone(), panes, all: false });
+            }
             Command::TriageSelected => {
                 if let Some(key) = selected_key(app) {
                     self.triage_picker(app, key);

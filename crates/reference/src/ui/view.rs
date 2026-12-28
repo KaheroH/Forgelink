@@ -15,6 +15,8 @@ pub struct View {
     pub name: String,
     pub root: Node,
     pub panes: HashMap<PaneId, Box<dyn Pane>>,
+    /// Each pane's kind (`lists`, `day`), as the registry names it.
+    kinds: HashMap<PaneId, String>,
     pub focus: PaneId,
     next_id: PaneId,
     /// When each pane last had focus, as a running count, so moving by direction can prefer the
@@ -26,6 +28,7 @@ pub struct View {
 impl View {
     pub fn from_spec(spec: &ViewSpec) -> Result<View> {
         let mut panes = HashMap::new();
+        let mut kinds = HashMap::new();
         let mut next_id = 0;
         let root = spec
             .layout
@@ -33,6 +36,7 @@ impl View {
                 let pane = panes::create(name)
                     .ok_or_else(|| anyhow!("view '{}': unknown pane '{name}'", spec.name))?;
                 panes.insert(next_id, pane);
+                kinds.insert(next_id, name.to_string());
                 next_id += 1;
                 Ok(next_id - 1)
             })
@@ -43,6 +47,7 @@ impl View {
             name: spec.name.clone(),
             root,
             panes,
+            kinds,
             focus,
             next_id,
             focused_at: HashMap::new(),
@@ -57,12 +62,18 @@ impl View {
         })
     }
 
+    /// The kinds of the panes on screen, in layout order.
+    pub fn pane_names(&self) -> Vec<String> {
+        self.root.leaves().iter().filter_map(|id| self.kinds.get(id).cloned()).collect()
+    }
+
     pub fn split_focused(&mut self, dir: SplitDir, kind: &str) -> Result<()> {
         let pane = panes::create(kind).ok_or_else(|| anyhow!("unknown pane '{kind}'"))?;
         let id = self.next_id;
         self.next_id += 1;
         self.root.split(self.focus, dir, id);
         self.panes.insert(id, pane);
+        self.kinds.insert(id, kind.to_string());
         self.set_focus(id);
         Ok(())
     }
@@ -74,6 +85,7 @@ impl View {
             return false;
         }
         self.panes.remove(&self.focus);
+        self.kinds.remove(&self.focus);
         self.focused_at.remove(&self.focus);
         // Focus whatever now sits where the closed pane was.
         let at = order.iter().position(|id| *id == self.focus).unwrap_or(0);
