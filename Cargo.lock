@@ -795,7 +795,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -855,7 +855,7 @@ checksum = "0ce7134b9999ecaf8bcd65542e436736ef32ddca1b3e06094cb6ec5755203b80"
 [[package]]
 name = "flowmap"
 version = "0.1.0"
-source = "git+https://github.com/KaheroH/flowmap?rev=28cce6470efb79c5aebeffef7745fa3311aa57a7#28cce6470efb79c5aebeffef7745fa3311aa57a7"
+source = "git+https://github.com/KaheroH/flowmap?rev=ee22d04ad9e552aa19c360ce0dfbe243b499c073#ee22d04ad9e552aa19c360ce0dfbe243b499c073"
 dependencies = [
  "chrono",
  "palette 0.1.0",
@@ -2291,7 +2291,7 @@ dependencies = [
 [[package]]
 name = "palette"
 version = "0.1.0"
-source = "git+https://github.com/KaheroH/palette?branch=root#55ad4d3ee57bc691ed4762a8882ed259f2296692"
+source = "git+https://github.com/KaheroH/palette?branch=root#aa1d01368266955a73dd991fc53cdd63af770a3f"
 dependencies = [
  "arc-swap",
  "notify",
@@ -2901,7 +2901,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3363,7 +3363,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4292,7 +4292,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

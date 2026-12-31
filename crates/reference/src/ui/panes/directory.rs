@@ -5,7 +5,6 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -88,7 +87,7 @@ impl Pane for Directory {
                         theme::dim(),
                     ),
                 ]);
-                if i == selected { line.patch_style(Style::new().add_modifier(Modifier::REVERSED)) } else { line }
+                if i == selected { line.patch_style(theme::selected()) } else { line }
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), area);

@@ -38,6 +38,10 @@ pub fn tracking() -> Style {
 pub fn focus() -> Style {
     Style::new().fg(pal::accent())
 }
+/// The selected row, from the shared chrome every TUI uses.
+pub fn selected() -> Style {
+    pal::chrome::selected(true)
+}
 pub fn key() -> Style {
     Style::new().fg(pal::accent()).add_modifier(Modifier::BOLD)
 }

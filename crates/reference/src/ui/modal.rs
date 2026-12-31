@@ -431,7 +431,7 @@ impl Modal {
                     .enumerate()
                     .map(|(i, (f, on))| {
                         let mark = if *on { "[x] " } else { "[ ] " };
-                        let style = if i == *index { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                        let style = if i == *index { theme::selected() } else { Style::new() };
                         Line::styled(format!("{mark}{f}"), style)
                     })
                     .collect();
@@ -469,7 +469,7 @@ impl Modal {
                     .enumerate()
                     .map(|(i, ((_, label), on))| {
                         let mark = if *on { "[x] " } else { "[ ] " };
-                        let style = if i == *index { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                        let style = if i == *index { theme::selected() } else { Style::new() };
                         Line::styled(format!("{mark}{label}"), style)
                     })
                     .collect();
@@ -484,7 +484,7 @@ impl Modal {
                     .iter()
                     .enumerate()
                     .map(|(i, (_, label))| {
-                        let style = if i == *index { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                        let style = if i == *index { theme::selected() } else { Style::new() };
                         Line::styled(label.clone(), style)
                     })
                     .collect();
@@ -505,7 +505,7 @@ impl Modal {
                     .iter()
                     .enumerate()
                     .map(|(i, (_, label))| {
-                        let style = if i == *index { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                        let style = if i == *index { theme::selected() } else { Style::new() };
                         Line::styled(label.clone(), style)
                     })
                     .collect();
@@ -527,7 +527,7 @@ impl Modal {
                     .enumerate()
                     .map(|(i, k)| {
                         let style = if i == *index {
-                            Style::new().add_modifier(Modifier::REVERSED)
+                            theme::selected()
                         } else {
                             Style::new()
                         };

@@ -28,11 +28,12 @@ use anyhow::Result;
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-    layout::{Alignment, Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Block, Tabs},
+    style::Style,
 };
 use tracing::{debug, error, info_span};
+use palette::tui::chrome;
 
 use crate::app::{App, AppState, DayMove};
 use crate::config::{Background, TimeMode, ViewSpec};
@@ -1215,26 +1216,22 @@ impl Ui {
 
     fn draw(&mut self, frame: &mut Frame, state: &AppState) {
         let holding = !state.grabbed.is_empty() || state.visual.is_some();
-        let [header, body, held, footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Fill(1),
-            Constraint::Length(u16::from(holding)),
-            Constraint::Length(1),
-        ])
-        .areas(frame.area());
+        let [header, body, footer] = chrome::frame(frame, frame.area());
+        let [body, held] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(u16::from(holding))]).areas(body);
 
-        let titles = self
-            .views
-            .iter()
-            .enumerate()
-            .map(|(i, v)| format!("{} {}", i + 1, v.name));
-        frame.render_widget(
-            Tabs::new(titles)
-                .select(self.current)
-                .highlight_style(theme::key())
-                .divider("│"),
-            header,
-        );
+        let mut tabs = vec![];
+        for (i, v) in self.views.iter().enumerate() {
+            if i > 0 {
+                tabs.push(Span::raw("  "));
+            }
+            let style = if i == self.current {
+                theme::key()
+            } else {
+                Style::new().fg(palette::tui::subtle())
+            };
+            tabs.push(Span::styled(format!("{} {}", i + 1, v.name), style));
+        }
         let freshness = if state.loading() {
             "↻ refreshing".to_string()
         } else {
@@ -1246,10 +1243,11 @@ impl Ui {
                 .map(|t| format!("updated {}", t.format("%H:%M")))
                 .unwrap_or_default()
         };
-        frame.render_widget(
-            Line::styled(freshness, theme::dim()).alignment(Alignment::Right),
-            header,
-        );
+        let mut segs = vec![Line::from(tabs)];
+        if !freshness.is_empty() {
+            segs.push(Line::styled(freshness, Style::new().fg(palette::tui::subtle())));
+        }
+        frame.render_widget(chrome::bar(chrome::header("forgelink", segs)), header);
 
         let compact = body.width < self.compact_below;
         if compact != self.compact {
@@ -1289,13 +1287,7 @@ impl Ui {
         for (id, rect) in areas {
             let focused = id == view.focus;
             let pane = view.panes.get_mut(&id).expect("layout and panes agree");
-            let mut block = Block::bordered()
-                .title(format!(" {} ", pane.title(state)))
-                .border_style(if focused {
-                    theme::focus()
-                } else {
-                    theme::dim()
-                });
+            let mut block = chrome::block(chrome::title(pane.title(state)), focused);
             if compact && order.len() > 1 {
                 // Where this pane sits among the view's others, and what Tab reaches next.
                 let at = order.iter().position(|p| *p == id).unwrap_or(0);
@@ -1347,13 +1339,16 @@ impl Ui {
                 m.text.clone(),
                 if m.error { theme::bad() } else { theme::good() },
             ));
+        } else if let Some(p) = self.flow.flow().latest_problem(std::time::Duration::from_secs(chrome::PROBLEM_SECS)) {
+            spans.extend(chrome::problem(&p.at.format("%H:%M:%S").to_string(), p.level, p.text).spans);
         } else {
+            let hint = Style::new().fg(palette::tui::subtle());
             for (keys, what) in keys::footer_entries(&state.keys, self.view().focused().hints()) {
-                spans.push(Span::styled(keys, theme::key()));
-                spans.push(Span::styled(format!(" {what}  "), theme::dim()));
+                spans.push(Span::styled(keys, hint));
+                spans.push(Span::styled(format!(" {what}  "), hint));
             }
         }
-        frame.render_widget(Line::from(spans), area);
+        frame.render_widget(chrome::bar(Line::from(spans)), area);
     }
 }
 

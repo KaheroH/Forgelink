@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -56,7 +56,7 @@ impl Pane for Areas {
             .map(|(i, c)| {
                 let hidden = state.area_hidden(&c.name);
                 let name_style = match (i == self.cursor, hidden) {
-                    (true, _) => Style::new().add_modifier(Modifier::REVERSED),
+                    (true, _) => theme::selected(),
                     (false, true) => theme::dim(),
                     (false, false) => Style::new(),
                 };

@@ -1,7 +1,6 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Rect},
-    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Cell, Row as TableRow, Table, TableState},
 };
@@ -219,7 +218,7 @@ impl Pane for Items {
         table_scroll(&mut self.table, visible.len(), area.height, headers);
 
         let mut table = Table::new(rows, widths)
-            .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+            .row_highlight_style(theme::selected());
         if headers {
             table = table.header(header(&columns, sort));
         }

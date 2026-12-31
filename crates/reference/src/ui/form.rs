@@ -10,7 +10,7 @@ use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::Rect,
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
@@ -221,7 +221,7 @@ impl ListForm {
             let value: Vec<Span> = match &f.kind {
                 Kind::Choice(options) => {
                     let text = options.get(f.choice).map(|(_, l)| l.as_str()).unwrap_or_default();
-                    let style = if focused { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                    let style = if focused { theme::selected() } else { Style::new() };
                     vec![Span::styled(format!("‹ {} ›", truncate(text, usize::from(value_w).saturating_sub(4))), style)]
                 }
                 Kind::Text if focused => f.text.lines(value_w).into_iter().next().map(|l| l.spans).unwrap_or_default(),

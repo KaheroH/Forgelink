@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Cell, Paragraph, Row as TableRow, Table, TableState, Wrap},
 };
@@ -204,7 +204,7 @@ impl Pane for Epics {
         self.table.select(Some(at));
         let headers = self.headers.unwrap_or(state.headers);
         let mut table = Table::new(rows, widths)
-            .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+            .row_highlight_style(theme::selected());
         if headers {
             table = table.header(header(&columns, sort));
         }

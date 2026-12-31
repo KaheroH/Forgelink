@@ -141,7 +141,7 @@ impl Cursor {
             let line = listing.picks[at].0;
             let highlighted = std::mem::take(&mut listing.lines[line]);
             listing.lines[line] =
-                highlighted.patch_style(Style::new().add_modifier(Modifier::REVERSED));
+                highlighted.patch_style(theme::selected());
             // Keep 10 lines (headings count) above and below the highlight, like `scrolloff`.
             self.offset = flowmap::scroll::offset(
                 self.offset.into(),

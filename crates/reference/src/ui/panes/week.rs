@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -73,7 +73,7 @@ impl Pane for Week {
                 name = name.patch(theme::today());
             }
             if day.date == state.plan_day {
-                name = name.add_modifier(Modifier::REVERSED);
+                name = name.patch(theme::selected());
             }
             let width = rect.width.saturating_sub(1) as usize;
             let deadlines = plan.day(day.date).map_or(0, |d| d.deadlines.len());

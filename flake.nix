@@ -75,8 +75,8 @@
     lockFile = ./Cargo.lock;
     # Git dependencies need a fixed-output hash; bump one when Cargo.lock moves to a new commit.
     outputHashes = {
-      "flowmap-0.1.0" = "sha256-yGT37NCrU6w8lsOa79oFD5aTc/X92H/zaTU7/4xWrBA=";
-      "palette-0.1.0" = "sha256-uO1kj/tAoDPqA3o95oNSUGsrIewidubhwvMMPlNp0Ng=";
+      "flowmap-0.1.0" = "sha256-B8NLbsk0De4JOXUukzisUzLBqODXMPrs4FxUvVekbeU=";
+      "palette-0.1.0" = "sha256-iteWSdkUANybyW2zzNaSdl/VhajT8/ytewPYMU298wo=";
       "tend-0.1.0" = "sha256-EdLsTNWXN1SV/A9pjdWCN+2n0RBEYTgTBdYdG2LWIUU=";
     };
   };

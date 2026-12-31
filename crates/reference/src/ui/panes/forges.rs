@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
@@ -55,7 +55,7 @@ impl Pane for Forges {
                 .map(|t| format!(" · {}", t.format("%H:%M")))
                 .unwrap_or_default();
             let name_style = match (i == self.cursor, hidden) {
-                (true, _) => Style::new().add_modifier(Modifier::REVERSED),
+                (true, _) => theme::selected(),
                 (false, true) => theme::dim(),
                 (false, false) => Style::new(),
             };
