@@ -103,6 +103,10 @@ pub fn parse_reached(input: &str, done: u32, total: Option<u32>, split: Split) -
         let (reached, minutes, _) = parse_played(input, done)?;
         return Ok((reached, Some(minutes)));
     }
+    // An audiobook's position reads as a time (`5h10m`, `5:10`): tend's parser has it.
+    if split == Split::Listen {
+        return tend::media::parse_reached(input, done, total, split);
+    }
     let mut words = input.split_whitespace();
     let place = split.place();
     let first = words.next().ok_or_else(|| format!("Give the {place} you reached, and the time if you like: `230 45m`"))?;
@@ -200,7 +204,7 @@ pub fn unit_minutes(state: &AppState, entry: &WorkItem, split: Split) -> Option<
             Some(words_per_page(state, entry) / speed(state, ty).wpm)
         }
         Split::Episodes => entry.planning.fields.get("runtime").and_then(|v| v.parse::<f64>().ok()).filter(|m| *m > 0.0),
-        Split::Time => Some(1.0),
+        Split::Time | Split::Listen => Some(1.0),
     }
 }
 
@@ -235,6 +239,12 @@ pub fn time_left(state: &AppState, entry: &WorkItem) -> Option<(f64, String)> {
             let left = total.checked_sub(done).filter(|l| *l > 0)?;
             Some((f64::from(left), format!("of {} to beat", tend::registry::minutes(total))))
         }
+        Some(split @ Split::Listen) => {
+            let (done, total) = progress_of(entry, split);
+            let total = total?;
+            let left = total.checked_sub(done).filter(|l| *l > 0)?;
+            Some((f64::from(left), format!("of {} at 1×", tend::registry::minutes(total))))
+        }
         None if entry.area() == "watching" => runtime().map(|m| (m, format!("{m} min"))),
         None => None,
     }
@@ -265,6 +275,10 @@ pub fn reached_prompt(state: &AppState, key: &str) -> String {
         Some((entry, Split::Time, done, total)) => {
             let of = total.map(|t| format!(" of ~{}", tend::registry::minutes(t))).unwrap_or_default();
             format!(" {}: {} played{of}. How long this time, and a note? `1h30m Beat the second boss` ", entry.title, tend::registry::minutes(done))
+        }
+        Some((entry, Split::Listen, done, total)) => {
+            let of = total.map(|t| format!(" of {}", tend::registry::minutes(t))).unwrap_or_default();
+            format!(" {}: you were at {}{of}. Where did you stop? `5h10m` or `5:10`, or with the time `5h10m 45m` ", entry.title, Split::Listen.amount(done))
         }
         Some((entry, split, done, total)) => {
             let of = total.map(|t| format!(" of {t}")).unwrap_or_default();
@@ -352,12 +366,12 @@ pub fn split_prompt(state: &AppState, item: &WorkItem) -> Option<Result<String, 
         // Sessions don't need an end, so a game with no time to beat can still roll them.
         None if split == Split::Time => Ok(format!(" {} ({} played): open sessions, `daily` or `sat sun` ", item.title, tend::registry::minutes(done))),
         None => Err(format!("{} has no {total_field} yet: set it with f", item.title)),
-        Some(t) if done >= t => Err(format!("{}: all {t} {} done already", item.title, split.noun())),
+        Some(t) if done >= t => Err(format!("{}: {} done already", item.title, split.all(t))),
         Some(t) => {
             let n = match split {
                 Split::Pages => 100,
                 Split::Episodes => 3,
-                Split::Time => 60,
+                Split::Time | Split::Listen => 60,
             };
             Ok(format!(
                 " {} ({} left): `{n}`, `{n} sat sun`, or open sessions: `daily`, `sat sun` ",
@@ -614,6 +628,7 @@ impl App {
                 total.map(|t| format!(" of ~{}", tend::registry::minutes(t))).unwrap_or_default(),
                 next.as_ref().map_or_else(String::new, |(_, d)| d.format("%a %d").to_string())
             ),
+            (_, Some((_, day))) if split == Split::Listen => format!("{}: {} – next session {}", entry.title, split.of(reached, total), day.format("%a %d")),
             (Some(t), Some((_, day))) => format!("{}: {reached}/{t} {} – next session {}", entry.title, split.noun(), day.format("%a %d")),
             (None, Some((_, day))) => format!("{}: {} {reached} – next session {}", entry.title, split.place(), day.format("%a %d")),
             (_, None) => format!("{}: the end", entry.title),
@@ -669,9 +684,8 @@ impl App {
                 let (done, total) = progress_of(p, split);
                 let field = split.fields().0;
                 let shown = match total {
-                    Some(t) if to >= t => format!("{}: all {t} {} – d on it to finish it", p.title, split.noun()),
-                    Some(t) => format!("{}: {to}/{t} {}", p.title, split.noun()),
-                    None => format!("{}: {to} {}", p.title, split.noun()),
+                    Some(t) if to >= t => format!("{}: {} – d on it to finish it", p.title, split.all(t)),
+                    _ => format!("{}: {}", p.title, split.of(to, total)),
                 };
                 (to > done).then(|| (p.task_uuid(), field, shown))
             }

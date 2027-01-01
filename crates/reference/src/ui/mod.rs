@@ -564,13 +564,14 @@ impl Ui {
             app.state.notify(why, true);
             return Ok(());
         }
-        let text = crate::fields::editor_text(&item.title, &area, &item.planning.fields);
+        let split = crate::app::split_of(&app.state, &item);
+        let text = crate::fields::editor_text(&item.title, &area, split, &item.planning.fields);
         let Some(saved) = editor::edit_file(terminal, &text, ".txt")? else {
             app.state
                 .notify("Fields backed out – nothing changed", false);
             return Ok(());
         };
-        match crate::fields::parse(&area, &item.planning.fields, &saved) {
+        match crate::fields::parse(&area, split, &item.planning.fields, &saved) {
             Ok(changes) => app.apply_fields(&item, changes),
             Err(e) => {
                 tracing::info!(task = %item.reference, area, error = %e, "fields file refused, so nothing is written");
@@ -859,6 +860,7 @@ impl Ui {
                             "pages" => Some(tend::Split::Pages),
                             "episodes" => Some(tend::Split::Episodes),
                             "time" => Some(tend::Split::Time),
+                            "listen" => Some(tend::Split::Listen),
                             _ => None,
                         };
                         let name = f.value("name");
@@ -1043,6 +1045,9 @@ impl Ui {
                     None => crate::app::parse_progress(&app.state, &p.key, &text, today).map(|(r, m, d)| (Some(r), m, d)),
                     Some(ty) if app.state.registry.types.get(ty.as_str()).and_then(|t| t.split) == Some(tend::Split::Time) => {
                         crate::app::parse_new_played(&text).map(|(r, m)| (r, m, log.day))
+                    }
+                    Some(ty) if app.state.registry.types.get(ty.as_str()).and_then(|t| t.split) == Some(tend::Split::Listen) => {
+                        crate::app::parse_new_listened(&text).map(|(r, m)| (r, m, log.day))
                     }
                     Some(_) => crate::app::parse_new_reached(&text).map(|(r, m)| (r, m, log.day)),
                 };

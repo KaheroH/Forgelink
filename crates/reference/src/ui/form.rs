@@ -129,7 +129,7 @@ impl ListForm {
     /// The form for a new list type. Its progress kind needs an area that carries the fields
     /// it's counted in, which the save checks.
     pub fn new_type(state: &AppState) -> ListForm {
-        let progress = [("", "none"), ("pages", "pages (reading's page and pages_total)"), ("episodes", "episodes (watching's episode and episodes_total)"), ("time", "time (playing's played and length, in minutes)")]
+        let progress = [("", "none"), ("pages", "pages (reading's page and pages_total)"), ("episodes", "episodes (watching's episode and episodes_total)"), ("time", "time (playing's played and length, in minutes)"), ("listen", "listen (reading's listened and length: an audiobook's position)")]
             .map(|(v, l)| (v.to_string(), l.to_string()))
             .to_vec();
         let mut areas: Vec<String> = state.registry.listable().filter_map(|(_, t)| t.area.clone()).collect();
@@ -154,12 +154,13 @@ impl ListForm {
         let ty = self.value("type");
         let typed: Vec<(&'static str, String)> = self.fields.iter().skip(2).map(|f| (f.key, f.value())).collect();
         self.fields.truncate(2);
-        for key in crate::fields::keys(&area_of(state, &ty)) {
+        let split = state.registry.types.get(&ty).and_then(|t| t.split);
+        for key in crate::fields::keys_for(&area_of(state, &ty), split) {
             let value = typed
                 .iter()
                 .find(|(k, _)| *k == key.name)
                 .map(|(_, v)| v.clone())
-                .or_else(|| item.and_then(|i| i.planning.fields.get(key.name)))
+                .or_else(|| item.and_then(|i| i.planning.fields.get(key.name)).map(|v| key.display(&v)))
                 .unwrap_or_default();
             self.fields.push(Field::text(key.name, key.label, value));
         }
@@ -253,14 +254,19 @@ fn truncate(s: &str, max: usize) -> String {
 /// Whether `area` carries the fields `split` counts progress in, and if not, the area that does.
 pub fn split_fits(area: &str, split: Split) -> Result<(), String> {
     let (done, total) = split.fields();
-    let keys = crate::fields::keys(area);
-    if keys.iter().any(|k| k.name == done) && keys.iter().any(|k| k.name == total) {
+    let has = |area: &str| {
+        // Listening is an audiobook's position, so it goes with reading's other fields.
+        if split == Split::Listen && area != "reading" {
+            return false;
+        }
+        let keys = crate::fields::keys_for(area, Some(split));
+        keys.iter().any(|k| k.name == done) && keys.iter().any(|k| k.name == total)
+    };
+    if has(area) {
         return Ok(());
     }
-    let home = ["reading", "watching", "playing"].into_iter().find(|a| {
-        let k = crate::fields::keys(a);
-        k.iter().any(|k| k.name == done) && k.iter().any(|k| k.name == total)
-    });
+    // Reading carries played and length for audiobooks only, so time finds playing.
+    let home = ["reading", "watching", "playing"].into_iter().find(|a| has(a));
     Err(format!(
         "{} progress is counted in {done} and {total}, which the {area} area doesn't have: use {}, or no progress",
         split.as_str(),
@@ -279,5 +285,8 @@ mod tests {
         let e = split_fits("boardgames", Split::Time).unwrap_err();
         assert!(e.contains("use playing"), "{e}");
         assert!(split_fits("watching", Split::Pages).unwrap_err().contains("use reading"));
+        assert!(split_fits("reading", Split::Listen).is_ok());
+        assert!(split_fits("reading", Split::Time).unwrap_err().contains("use playing"), "reading's times are an audiobook's");
+        assert!(split_fits("playing", Split::Listen).unwrap_err().contains("use reading"));
     }
 }

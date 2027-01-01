@@ -118,6 +118,20 @@ pub fn parse_new_reached(input: &str) -> Result<(Option<u32>, Option<u32>), Stri
     }
 }
 
+/// A new audiobook's line: the position it stopped at (`5h10m`, `5:10`), then the time it
+/// took if you like (`5h10m 40m`), or empty if it's finished. (part reached, minutes) as
+/// `parse_new_reached` gives them.
+pub fn parse_new_listened(input: &str) -> Result<(Option<u32>, Option<u32>), String> {
+    let words: Vec<&str> = input.split_whitespace().collect();
+    let position = |w: &str| tend::media::parse_length(w).filter(|m| *m > 0).ok_or_else(|| format!("`{w}` isn't a position like 5h10m or 5:10"));
+    match words.as_slice() {
+        [] => Ok((None, None)),
+        [p] => Ok((Some(position(p)?), None)),
+        [p, t] => Ok((Some(position(p)?), Some(parse_minutes(t).ok_or_else(|| format!("`{t}` isn't a time like 45m or 1h30m"))?))),
+        _ => Err("the position, then the time if you like: `5h10m 40m`".into()),
+    }
+}
+
 /// A new game's line: `1h30m` played so far (still playing), or `done` after it (`20h done`), or
 /// empty, if it's finished. (part reached, minutes) as `parse_new_reached` gives them.
 pub fn parse_new_played(input: &str) -> Result<(Option<u32>, Option<u32>), String> {
@@ -167,6 +181,10 @@ pub fn progress_prompt(state: &AppState, key: &str) -> String {
     let (done, total) = progress_of(item, split);
     if split == Split::Time {
         return format!(" {}: {} played so far. How long this time, and a day (`1h30m @ yesterday`) ", item.title, tend::registry::minutes(done));
+    }
+    if split == Split::Listen {
+        let of = total.map(|t| format!(" of {}", tend::registry::minutes(t))).unwrap_or_default();
+        return format!(" {}: the position you stopped at (after {}{of}), the time, a day (`5h10m 40m @ yesterday`) ", item.title, split.amount(done));
     }
     let of = total.map(|t| format!(" of {t}")).unwrap_or_default();
     format!(
@@ -304,10 +322,11 @@ impl App {
         });
         let message = match total {
             _ if ended => format!("{}: the end", entry.title),
+            _ if split == Split::Listen => format!("{}: {}", entry.title, split.of(reached, total)),
             Some(t) => format!("{}: {reached}/{t} {}", entry.title, split.noun()),
             None => format!("{}: {} {reached}", entry.title, split.place()),
         };
-        let resplit = if new.is_empty() { String::new() } else { format!(" · {} chunks again from {}", new.len(), split.span(reached + 1, reached + 1)) };
+        let resplit = if new.is_empty() { String::new() } else { format!(" · {} chunks again from {}", new.len(), if split == Split::Listen { split.amount(reached) } else { split.span(reached + 1, reached + 1) }) };
         let message = format!("{message}{resplit}");
         // Reading or watching it means it's in progress: promoted or resumed first.
         self.start(key);

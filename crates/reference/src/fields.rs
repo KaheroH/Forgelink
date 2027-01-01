@@ -13,11 +13,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::Row;
 
-/// Whether a field holds text or a whole number.
+/// Whether a field holds text, a whole number, or minutes (a whole number typed and shown as
+/// `11h42m`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Text,
     Count,
+    Minutes,
 }
 
 /// A field's UDA name, which is also its key in the editor.
@@ -43,16 +45,54 @@ const fn count(name: &'static str, label: &'static str) -> Key {
         kind: Kind::Count,
     }
 }
+const fn mins(name: &'static str, label: &'static str) -> Key {
+    Key {
+        name,
+        label,
+        kind: Kind::Minutes,
+    }
+}
 
+impl Key {
+    /// A typed value as stored: minutes for a minutes field (`11h42m`, `11:42` or `702` in,
+    /// `702` out), checked as a whole number for a count, and text as it is.
+    pub fn normalise(&self, value: &str) -> Result<String, String> {
+        match self.kind {
+            Kind::Text => Ok(value.to_string()),
+            Kind::Count => value.parse::<u32>().map(|n| n.to_string()).map_err(|_| format!("{} needs a whole number, not {value:?}", self.label)),
+            Kind::Minutes => tend::media::parse_length(value)
+                .map(|m| m.to_string())
+                .ok_or_else(|| format!("{} needs a time (`11h42m`, `11:42` or minutes), not {value:?}", self.label)),
+        }
+    }
+
+    /// A stored value as shown and edited: `11h42m` for minutes, else as stored.
+    pub fn display(&self, value: &str) -> String {
+        match (self.kind, value.parse::<u32>()) {
+            (Kind::Minutes, Ok(m)) => tend::registry::position(m),
+            _ => value.to_string(),
+        }
+    }
+}
+
+/// Books and papers, then audiobooks' own: [`keys_for`] shows one set or the other.
 const READING: &[Key] = &[
     text("author", "author"),
+    text("narrator", "narrator"),
     count("pages_total", "pages"),
     count("page", "page"),
     count("words_total", "words"),
+    mins("length", "length"),
+    mins("played", "listened"),
     count("released", "released"),
     text("venue", "venue"),
     text("doi", "doi"),
+    text("asin", "asin"),
 ];
+/// Reading fields only a printed text has, hidden on an audiobook.
+const PRINT_ONLY: &[&str] = &["pages_total", "page", "words_total", "venue", "doi"];
+/// Reading fields only an audiobook (`split = "listen"`) has, hidden on a book or paper.
+const AUDIO_ONLY: &[&str] = &["narrator", "length", "played", "asin"];
 
 /// Films, series and anime. tend's arrtui action fills these in from Radarr and Sonarr.
 const WATCHING: &[Key] = &[
@@ -78,8 +118,8 @@ const PLAYING: &[Key] = &[
     count("released", "released"),
     text("genres", "genres"),
     text("platforms", "platforms"),
-    count("played", "played"),
-    count("length", "length"),
+    mins("played", "played"),
+    mins("length", "length"),
 ];
 const PAINTING: &[Key] = &[
     text("medium", "medium"),
@@ -92,7 +132,19 @@ const WRITING: &[Key] = &[
     count("words", "words"),
 ];
 
-/// The fields an area carries, in editor and detail-pane order. Empty for areas without any.
+/// The fields an entry of `area` shows with this progress unit, in editor and detail-pane
+/// order: reading splits into a book's (pages, words, venue, DOI) and an audiobook's (narrator,
+/// length, listened, ASIN). Matches `tend::media::fields_for`.
+pub fn keys_for(area: &str, split: Option<tend::Split>) -> Vec<Key> {
+    let hidden = match (area, split) {
+        ("reading", Some(tend::Split::Listen)) => PRINT_ONLY,
+        ("reading", _) => AUDIO_ONLY,
+        _ => &[],
+    };
+    keys(area).iter().filter(|k| !hidden.contains(&k.name)).copied().collect()
+}
+
+/// Every field an area can carry, in editor and detail-pane order. Empty for areas without any.
 pub fn keys(area: &str) -> &'static [Key] {
     match area {
         "reading" => READING,
@@ -158,6 +210,10 @@ pub struct Uda {
     pub played: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narrator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asin: Option<String>,
 }
 
 impl Uda {
@@ -197,6 +253,8 @@ impl Uda {
             "platforms" => self.platforms.clone(),
             "played" => number(&self.played),
             "length" => number(&self.length),
+            "narrator" => self.narrator.clone(),
+            "asin" => self.asin.clone(),
             _ => None,
         }
     }
@@ -240,6 +298,11 @@ pub enum AreaData {
         year: Option<u32>,
         venue: Option<String>,
         doi: Option<String>,
+        /// An audiobook's: comma-separated narrators, minutes listened and in all, and its ASIN.
+        narrator: Option<String>,
+        played: Option<u32>,
+        length: Option<u32>,
+        asin: Option<String>,
     },
     Watching {
         year: Option<u32>,
@@ -320,6 +383,10 @@ impl AreaData {
                 year: n("released"),
                 venue: s("venue"),
                 doi: s("doi"),
+                narrator: s("narrator"),
+                played: n("played"),
+                length: n("length"),
+                asin: s("asin"),
             },
             "watching" => AreaData::Watching {
                 year: n("released"),
@@ -374,6 +441,10 @@ impl AreaData {
             (AreaData::Reading { words_total, .. }, "words_total") => n(words_total),
             (AreaData::Reading { venue, .. }, "venue") => venue.clone(),
             (AreaData::Reading { doi, .. }, "doi") => doi.clone(),
+            (AreaData::Reading { narrator, .. }, "narrator") => narrator.clone(),
+            (AreaData::Reading { played, .. }, "played") => n(played),
+            (AreaData::Reading { length, .. }, "length") => n(length),
+            (AreaData::Reading { asin, .. }, "asin") => asin.clone(),
             (AreaData::Watching { year, .. }, "released") => n(year),
             (AreaData::Watching { runtime, .. }, "runtime") => n(runtime),
             (AreaData::Watching { director, .. }, "director") => director.clone(),
@@ -404,6 +475,12 @@ impl AreaData {
     /// Cooking's comes from its attempts instead, see `cooking_progress`.
     pub fn progress(&self) -> Option<String> {
         match self {
+            // An audiobook: its position against its running time.
+            AreaData::Reading {
+                played,
+                length: Some(l),
+                ..
+            } => Some(format!("{}/{}", tend::registry::position(played.unwrap_or(0)), tend::registry::minutes(*l))),
             AreaData::Reading {
                 page, pages_total, ..
             } => match (page, pages_total) {
@@ -505,17 +582,18 @@ pub fn cooking_progress(count: usize, last: Option<NaiveDate>) -> String {
 }
 
 /// The text `f` opens in `$EDITOR`.
-pub fn editor_text(title: &str, area: &str, data: &AreaData) -> String {
+pub fn editor_text(title: &str, area: &str, split: Option<tend::Split>, data: &AreaData) -> String {
     let mut out = format!(
         "# Fields for \"{title}\" ({area}). One `key: value` per line; an empty value clears it.\n\
-         # Counts are whole numbers. Lines starting with # are ignored, and a key left out stays\n\
-         # as it is. Exit the editor with an error (:cq in vim) to back out.\n"
+         # Counts are whole numbers, and times (length, listened, played) are `11h42m`, `11:42` or\n\
+         # minutes. Lines starting with # are ignored, and a key left out stays as it is. Exit the\n\
+         # editor with an error (:cq in vim) to back out.\n"
     );
-    for key in keys(area) {
+    for key in keys_for(area, split) {
         out.push_str(&format!(
             "{}: {}\n",
             key.name,
-            data.get(key.name).unwrap_or_default()
+            data.get(key.name).map(|v| key.display(&v)).unwrap_or_default()
         ));
     }
     out
@@ -538,6 +616,11 @@ pub enum ParseError {
         key: String,
         value: String,
     },
+    NotATime {
+        line: usize,
+        key: String,
+        value: String,
+    },
 }
 
 impl std::fmt::Display for ParseError {
@@ -554,6 +637,9 @@ impl std::fmt::Display for ParseError {
                     "line {line}: `{key}` needs a whole number, not `{value}`"
                 )
             }
+            ParseError::NotATime { line, key, value } => {
+                write!(f, "line {line}: `{key}` needs a time (`11h42m`, `11:42` or minutes), not `{value}`")
+            }
         }
     }
 }
@@ -562,8 +648,9 @@ impl std::fmt::Display for ParseError {
 pub type Change = (&'static str, Option<String>);
 
 /// The changes in a saved fields file against `current`. Only keys whose value differs are
-/// returned, in the area's key order.
-pub fn parse(area: &str, current: &AreaData, text: &str) -> Result<Vec<Change>, ParseError> {
+/// returned, in the area's key order. Times are stored as minutes.
+pub fn parse(area: &str, split: Option<tend::Split>, current: &AreaData, text: &str) -> Result<Vec<Change>, ParseError> {
+    let keys = keys_for(area, split);
     let mut seen: BTreeMap<&'static str, Option<String>> = BTreeMap::new();
     for (i, raw) in text.lines().enumerate() {
         let line = i + 1;
@@ -574,7 +661,7 @@ pub fn parse(area: &str, current: &AreaData, text: &str) -> Result<Vec<Change>, 
         let (k, v) = trimmed.split_once(':').ok_or(ParseError::NoColon(line))?;
         let (k, v) = (k.trim(), v.trim());
         let key =
-            keys(area)
+            keys
                 .iter()
                 .find(|key| key.name == k)
                 .ok_or_else(|| ParseError::Unknown {
@@ -588,7 +675,15 @@ pub fn parse(area: &str, current: &AreaData, text: &str) -> Result<Vec<Change>, 
                 value: v.into(),
             });
         }
-        let value = (!v.is_empty()).then(|| v.to_string());
+        let value = match (key.kind, v.is_empty()) {
+            (_, true) => None,
+            (Kind::Minutes, false) => Some(key.normalise(v).map_err(|_| ParseError::NotATime {
+                line,
+                key: k.into(),
+                value: v.into(),
+            })?),
+            _ => Some(v.to_string()),
+        };
         if seen.insert(key.name, value).is_some() {
             return Err(ParseError::Repeated {
                 line,
@@ -596,7 +691,7 @@ pub fn parse(area: &str, current: &AreaData, text: &str) -> Result<Vec<Change>, 
             });
         }
     }
-    Ok(keys(area)
+    Ok(keys
         .iter()
         .filter_map(|key| {
             let new = seen.get(key.name)?;
@@ -644,6 +739,31 @@ mod tests {
         assert_eq!(g(None, None).get("developer").as_deref(), Some("Supergiant Games"));
     }
 
+    #[test]
+    fn an_audiobook_shows_hours_instead_of_pages() {
+        let listen = Some(tend::Split::Listen);
+        let names = |split| keys_for("reading", split).iter().map(|k| k.name).collect::<Vec<_>>();
+        assert_eq!(names(listen), ["author", "narrator", "length", "played", "released", "asin"]);
+        assert_eq!(names(Some(tend::Split::Pages)), ["author", "pages_total", "page", "words_total", "released", "venue", "doi"]);
+        let (book, invalid) = AreaData::from_values("reading", |k| match k {
+            "author" => Some("Andy Weir".into()),
+            "narrator" => Some("Ray Porter".into()),
+            "played" => Some("310".into()),
+            "length" => Some("970".into()),
+            _ => None,
+        });
+        assert!(invalid.is_empty());
+        assert_eq!(book.progress().as_deref(), Some("5h10m/16h10m"));
+        let text = editor_text("Project Hail Mary", "reading", listen, &book);
+        assert!(text.contains("length: 16h10m\nplayed: 5h10m\n"), "{text}");
+        assert!(!text.contains("pages_total"), "{text}");
+        assert_eq!(parse("reading", listen, &book, &text), Ok(vec![]), "times read back as the minutes stored");
+        let changes = parse("reading", listen, &book, &text.replace("played: 5h10m", "played: 6:00")).unwrap();
+        assert_eq!(changes, vec![("played", Some("360".into()))]);
+        assert!(matches!(parse("reading", listen, &book, "played: soon"), Err(ParseError::NotATime { line: 1, .. })));
+        assert!(matches!(parse("reading", listen, &book, "page: 3"), Err(ParseError::Unknown { .. })), "a book's field isn't an audiobook's");
+    }
+
     fn reading(page: Option<u32>, total: Option<u32>) -> AreaData {
         AreaData::Reading {
             words_total: None,
@@ -653,6 +773,10 @@ mod tests {
             year: None,
             venue: None,
             doi: None,
+            narrator: None,
+            played: None,
+            length: None,
+            asin: None,
         }
     }
 
@@ -723,6 +847,10 @@ mod tests {
                 year: None,
                 venue: None,
                 doi: None,
+                narrator: None,
+                played: None,
+                length: None,
+                asin: None,
             }
         );
         assert_eq!(
@@ -745,13 +873,17 @@ mod tests {
             year: None,
             venue: None,
             doi: None,
+            narrator: None,
+            played: None,
+            length: None,
+            asin: None,
         };
-        let text = editor_text("Dune", "reading", &current);
-        assert_eq!(parse("reading", &current, &text), Ok(vec![]));
+        let text = editor_text("Dune", "reading", Some(tend::Split::Pages), &current);
+        assert_eq!(parse("reading", None, &current, &text), Ok(vec![]));
         let edited = text
             .replace("page: 12", "page: 142")
             .replace("author: Frank Herbert", "author:");
-        let changes = parse("reading", &current, &edited).unwrap();
+        let changes = parse("reading", None, &current, &edited).unwrap();
         assert_eq!(
             changes,
             vec![("author", None), ("page", Some("142".into()))]
@@ -767,6 +899,10 @@ mod tests {
                 year: None,
                 venue: None,
                 doi: None,
+                narrator: None,
+                played: None,
+                length: None,
+                asin: None,
             }
         );
     }
@@ -775,7 +911,7 @@ mod tests {
     fn a_bad_fields_file_is_refused_with_its_line() {
         let none = reading(None, None);
         assert_eq!(
-            parse("reading", &none, "page: ten"),
+            parse("reading", None, &none, "page: ten"),
             Err(ParseError::NotACount {
                 line: 1,
                 key: "page".into(),
@@ -783,25 +919,25 @@ mod tests {
             })
         );
         assert_eq!(
-            parse("reading", &none, "# x\nmedium: oil"),
+            parse("reading", None, &none, "# x\nmedium: oil"),
             Err(ParseError::Unknown {
                 line: 2,
                 key: "medium".into()
             })
         );
         assert_eq!(
-            parse("reading", &none, "page: 1\npage: 2"),
+            parse("reading", None, &none, "page: 1\npage: 2"),
             Err(ParseError::Repeated {
                 line: 2,
                 key: "page".into()
             })
         );
         assert_eq!(
-            parse("reading", &none, "just words"),
+            parse("reading", None, &none, "just words"),
             Err(ParseError::NoColon(1))
         );
         assert_eq!(
-            parse("reading", &none, "author: A: B").unwrap(),
+            parse("reading", None, &none, "author: A: B").unwrap(),
             vec![("author", Some("A: B".into()))]
         );
     }

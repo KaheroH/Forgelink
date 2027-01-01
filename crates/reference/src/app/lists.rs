@@ -370,7 +370,8 @@ impl App {
         let uuid = item.task_uuid().ok_or_else(|| format!("{} isn't a task", item.reference))?;
         let def = self.state.registry.types.get(ty).ok_or_else(|| format!("{ty} isn't in the registry"))?;
         let area = def.area.clone().unwrap_or_else(|| "lists".into());
-        split_values(&area, fields)?;
+        // Times typed as `11h42m` are compared and written as stored: minutes.
+        let fields = &normalised(&area, fields)?;
         let mut changes = vec![];
         if title != item.title {
             changes.push(format!("description:{title}"));
@@ -452,16 +453,29 @@ impl App {
 type Held = (uuid::Uuid, Option<(u32, u32)>, Option<String>);
 
 /// The list form's values, typed by the area's fields: (counts, text), empty values left out.
-/// A count that isn't a whole number refuses the whole save.
+/// A count that isn't a whole number, or a time that doesn't read, refuses the whole save.
 type Typed = (Vec<(&'static str, u32)>, Vec<(&'static str, String)>);
 
+/// The form's values as stored: times (`11h42m`, `11:42`) as minutes, counts checked. Empty
+/// values stay empty, meaning "clear it".
+fn normalised(area: &str, fields: &[(&'static str, String)]) -> Result<Vec<(&'static str, String)>, String> {
+    fields
+        .iter()
+        .map(|(k, v)| match crate::fields::keys(area).iter().find(|key| key.name == *k) {
+            Some(key) if !v.is_empty() => key.normalise(v).map(|v| (*k, v)),
+            _ => Ok((*k, v.clone())),
+        })
+        .collect()
+}
+
 fn split_values(area: &str, fields: &[(&'static str, String)]) -> Result<Typed, String> {
+    let fields = normalised(area, fields)?;
     let mut counts = vec![];
     let mut text = vec![];
     for key in crate::fields::keys(area) {
         let Some((_, v)) = fields.iter().find(|(k, _)| *k == key.name).filter(|(_, v)| !v.is_empty()) else { continue };
         match key.kind {
-            crate::fields::Kind::Count => counts.push((key.name, v.parse::<u32>().map_err(|_| format!("{} needs a whole number, not {v:?}", key.label))?)),
+            crate::fields::Kind::Count | crate::fields::Kind::Minutes => counts.push((key.name, v.parse::<u32>().map_err(|_| format!("{} needs a whole number, not {v:?}", key.label))?)),
             crate::fields::Kind::Text => text.push((key.name, v.clone())),
         }
     }
@@ -711,6 +725,11 @@ mod tests {
         let (counts, text) = super::split_values("playing", &[("played", "90".into()), ("developer", "Supergiant".into()), ("genres", String::new())]).unwrap();
         assert_eq!(counts, [("played", 90)]);
         assert_eq!(text, [("developer", "Supergiant".to_string())]);
-        assert!(super::split_values("playing", &[("length", "22h".into())]).unwrap_err().contains("whole number"));
+        let (counts, _) = super::split_values("playing", &[("length", "22h".into())]).unwrap();
+        assert_eq!(counts, [("length", 1320)], "a time is stored as minutes");
+        assert!(super::split_values("playing", &[("length", "soon".into())]).unwrap_err().contains("needs a time"));
+        assert!(super::split_values("reading", &[("pages_total", "4h".into())]).unwrap_err().contains("whole number"));
+        let (counts, text) = super::split_values("reading", &[("length", "16:10".into()), ("narrator", "Ray Porter".into())]).unwrap();
+        assert_eq!((counts, text), (vec![("length", 970)], vec![("narrator", "Ray Porter".to_string())]));
     }
 }

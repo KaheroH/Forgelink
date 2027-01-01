@@ -374,6 +374,7 @@ impl Modal {
                             let ty = p.and_then(|p| p.log.as_ref()).and_then(|l| l.ty.as_deref()).unwrap_or_default();
                             match state.registry.types.get(ty).and_then(|t| t.split) {
                                 Some(tend::Split::Time) => format!(" {}: the time played (`1h30m`) if you're still playing; `20h done` or empty if you finished it ", logged_title(state)),
+                                Some(tend::Split::Listen) => format!(" {}: the position you stopped at and the time (`5h10m 40m`), or empty if you finished it ", logged_title(state)),
                                 split => {
                                     let place = split.map_or("place", tend::Split::place);
                                     format!(" {}: the {place} you stopped at and the time (`120 40m`), or empty if you finished it ", logged_title(state))

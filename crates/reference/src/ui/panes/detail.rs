@@ -155,9 +155,9 @@ fn planning_lines(row: &Row, state: &AppState) -> Vec<Line<'static>> {
     if area != crate::area::CODING {
         lines.push(field("area", area.to_string()));
     }
-    for key in crate::fields::keys(area) {
+    for key in crate::fields::keys_for(area, crate::app::split_of(state, item)) {
         if let Some(value) = item.planning.fields.get(key.name) {
-            lines.push(field(key.label, value));
+            lines.push(field(key.label, key.display(&value)));
         }
     }
     // The synopsis a tend action stored (Radarr's, Sonarr's), wrapped under the fields.
