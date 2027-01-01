@@ -78,10 +78,10 @@ history_days = 14
 # vault = "~/ghq/github.com/KaheroH/Writing"
 
 # What d asks on a finished chunk ("pp. 101–200") or a finished film, book or album: any number
-# of these, stored in the `feelings` UDA. Stats counts them by month.
+# of these, stored in the `feelings` UDA. Stats counts them by month. Unset, it's Cowen and
+# Keltner's 27 categories (PNAS 2017), the same as jot's.
 [media]
-feelings = ["moved", "joyful", "comforted", "inspired", "curious", "amused", "tense",
-            "unsettled", "melancholy", "angry", "bored", "drained"]
+# feelings = ["admiration", "awe", "nostalgia", "empathic pain"]
 # Reading time: words left ÷ wpm. A book's words are pages × words_per_page unless it has
 # words_total (a paper's is counted from its PDF). Once 3 sessions of a type have minutes
 # (`230 45m` at d), the last 10 of them give your measured speed instead.
@@ -236,12 +236,7 @@ fn default_words_per_page() -> u32 {
 }
 
 fn default_feelings() -> Vec<String> {
-    [
-        "moved", "joyful", "comforted", "inspired", "curious", "amused", "tense", "unsettled",
-        "melancholy", "angry", "bored", "drained",
-    ]
-    .map(String::from)
-    .to_vec()
+    tend::media::DEFAULT_FEELINGS.iter().map(|f| f.to_string()).collect()
 }
 
 /// Where writing tasks' `note` paths point.

@@ -170,6 +170,15 @@ impl Modal {
                     }
                     (_, Some(Action::Down)) if len > 0 => (stay(chosen, (index + 1) % len), None),
                     (_, Some(Action::Up)) if len > 0 => (stay(chosen, (index + len - 1) % len), None),
+                    // Across the columns: the same row in the next or previous one.
+                    (_, Some(Action::Right)) if len > 0 => {
+                        let (_, rows) = feelings_grid(&options);
+                        (stay(chosen, if index + rows < len { index + rows } else { index }), None)
+                    }
+                    (_, Some(Action::Left)) if len > 0 => {
+                        let (_, rows) = feelings_grid(&options);
+                        (stay(chosen, index.checked_sub(rows).unwrap_or(index)), None)
+                    }
                     (KeyCode::Enter, _) => {
                         let picked = options.iter().zip(&chosen).filter(|(_, c)| **c).map(|(f, _)| f.clone()).collect();
                         (None, Some(Command::FeelingsPicked(item, finishing, picked)))
@@ -426,14 +435,22 @@ impl Modal {
                     _ => state.rows.iter().find(|r| r.item.key() == key).map_or("it", |r| r.item.title.as_str()),
                 };
 
-                let mut lines: Vec<Line> = options
-                    .iter()
-                    .zip(chosen)
-                    .enumerate()
-                    .map(|(i, (f, on))| {
-                        let mark = if *on { "[x] " } else { "[ ] " };
-                        let style = if i == *index { theme::selected() } else { Style::new() };
-                        Line::styled(format!("{mark}{f}"), style)
+                // In as many columns as fit the popup, read down each column, so the 27 default
+                // feelings take 14 rows rather than 27.
+                let cell = options.iter().map(|f| f.chars().count()).max().unwrap_or(0) + 6;
+                let (cols, rows) = feelings_grid(options);
+                let mut lines: Vec<Line> = (0..rows)
+                    .map(|r| {
+                        let spans: Vec<Span> = (0..cols)
+                            .filter_map(|c| {
+                                let i = c * rows + r;
+                                let (f, on) = (options.get(i)?, chosen.get(i).copied().unwrap_or(false));
+                                let mark = if on { "[x] " } else { "[ ] " };
+                                let style = if i == *index { theme::selected() } else { Style::new() };
+                                Some(Span::styled(format!("{mark}{f:<w$}", w = cell - 4), style))
+                            })
+                            .collect();
+                        Line::from(spans)
                     })
                     .collect();
                 if lines.is_empty() {
@@ -766,4 +783,12 @@ fn centered(area: Rect, percent_width: u16, height: u16) -> Rect {
         width,
         height,
     )
+}
+
+/// The feelings popup's (columns, rows): as many columns as fit its 62 inner columns, each as
+/// wide as the longest feeling plus its check box.
+fn feelings_grid(options: &[String]) -> (usize, usize) {
+    let cell = options.iter().map(|f| f.chars().count()).max().unwrap_or(0) + 6;
+    let cols = (62 / cell.max(1)).max(1);
+    (cols, options.len().div_ceil(cols))
 }

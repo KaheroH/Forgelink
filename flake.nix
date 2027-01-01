@@ -77,7 +77,7 @@
     outputHashes = {
       "flowmap-0.1.0" = "sha256-B8NLbsk0De4JOXUukzisUzLBqODXMPrs4FxUvVekbeU=";
       "palette-0.1.0" = "sha256-iteWSdkUANybyW2zzNaSdl/VhajT8/ytewPYMU298wo=";
-      "tend-0.1.0" = "sha256-vDNxarIWYePoiwPzsrlllz3RMmM79t7f+0QT4GKFIjw=";
+      "tend-0.1.0" = "sha256-gUT0XqiBeIkqEOq2Ys3I+TrRj4lUku+mimWd8pYuUGc=";
     };
   };
               cargoBuildFlags = [ "-p" crate ];
